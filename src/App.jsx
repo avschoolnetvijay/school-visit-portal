@@ -23,6 +23,7 @@ const DistrictPerformance = React.lazy(() => import('./components/DistrictPerfor
 const ReviewMeeting = React.lazy(() => import('./components/ReviewMeeting'));
 const EduStatApplication = React.lazy(() => import('./components/EduStatApplication'));
 const CriticalFlagsDashboard = React.lazy(() => import('./components/CriticalFlagsDashboard'));
+const CcQualityAppraisal = React.lazy(() => import('./components/CcQualityAppraisal'));
 
 const prefetchTab = (tabId) => {
     switch (tabId) {
@@ -47,6 +48,7 @@ const prefetchTab = (tabId) => {
         case 'chatbot': import('./components/Chatbot'); break;
         case 'cc-analysis': import('./components/CcDefAnalysis'); break;
         case 'critical-flags': import('./components/CriticalFlagsDashboard'); break;
+        case 'cc-appraisal': import('./components/CcQualityAppraisal'); break;
         default: break;
     }
 };
@@ -564,7 +566,8 @@ const App = () => {
                 items: [
                     { id: 'reports', label: 'Reports & Export', icon: Icons.Reports },
                     { id: 'overall-analysis', label: 'Overall Analysis', icon: Icons.ExecutiveClipboard },
-                    { id: 'review-meeting', label: 'Review Meeting', icon: Icons.Presentation }
+                    { id: 'review-meeting', label: 'Review Meeting', icon: Icons.Presentation },
+                    { id: 'cc-appraisal', label: 'CC Visit Quality & Appraisal', icon: Icons.Trophy }
                 ]
             },
             {
@@ -602,7 +605,7 @@ const App = () => {
                 }
                 
                 // Baseline fallback options before permissions sync
-                return ['dashboard', 'critical-flags', 'performance', 'search', 'compliance', 'plan'].includes(item.id);
+                return ['dashboard', 'critical-flags', 'cc-appraisal', 'performance', 'search', 'compliance', 'plan'].includes(item.id);
             });
             return { ...group, items: filteredItems };
         }).filter(group => group.items.length > 0);
@@ -2633,6 +2636,30 @@ const App = () => {
             />
         );
 
+        if (activeTab === 'cc-appraisal') return (
+            <CcQualityAppraisal
+                schools={schools}
+                visits={combinedVisits}
+                jhpmsLab={combinedJhpmsLab}
+                edustat={combinedEdustat}
+                edustatMaster={edustatMaster}
+                manpower={manpower}
+                visit360={visit360}
+                startDate={startDate}
+                endDate={endDate}
+                selZones={selZones}
+                selProjects={selProjects}
+                selDistricts={selDistricts}
+                selBlocks={selBlocks}
+                selCCs={selCCs}
+                selSchools={selSchools}
+                ccNameMapping={ccNameMapping}
+                onNavigateToSchool={handleNavigateToSchool}
+                onDrillDown={handleDrillDown}
+                onRegisterExport={setCustomExportHandler}
+            />
+        );
+
         if (activeTab === 'chatbot') {
             return (
                 <Chatbot
@@ -3206,7 +3233,7 @@ const App = () => {
                             <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 mb-1">
                                 <h2 className="text-lg font-bold text-gray-800 flex items-center gap-2">
                                     <span className="w-1 h-6 bg-teal-600 rounded-full"></span>
-                                    {activeTab === 'overall-analysis' ? 'Overall Analysis' : activeTab === 'review-meeting' ? 'Review Meeting' : activeTab === 'critical-flags' ? 'Critical Flags War Room' : (activeTab.charAt(0).toUpperCase() + activeTab.slice(1))} View
+                                    {activeTab === 'overall-analysis' ? 'Overall Analysis' : activeTab === 'review-meeting' ? 'Review Meeting' : activeTab === 'critical-flags' ? 'Critical Flags War Room' : activeTab === 'cc-appraisal' ? 'CC Visit Quality & Appraisal' : (activeTab.charAt(0).toUpperCase() + activeTab.slice(1))} View
                                 </h2>
                                 <div className="flex flex-wrap gap-2 w-full sm:w-auto">
                                     <button
@@ -3227,7 +3254,7 @@ const App = () => {
                                     {(!userPermissions || userPermissions.menu?.[activeTab === 'overall-analysis' ? 'excel-export-analysis' : `excel-export-${activeTab}`]?.show !== false) && (
                                         <button
                                             onClick={() => {
-                                                if ((activeTab === 'team-performance' || activeTab === 'school-performance' || activeTab === 'zone-performance' || activeTab === 'district-performance' || activeTab === 'critical-flags') && customExportHandler) {
+                                                if ((activeTab === 'team-performance' || activeTab === 'school-performance' || activeTab === 'zone-performance' || activeTab === 'district-performance' || activeTab === 'critical-flags' || activeTab === 'cc-appraisal') && customExportHandler) {
                                                     customExportHandler();
                                                 } else {
                                                     exportToExcel(processedData.schools, `Visit_Portal_Export_${activeTab}`);
