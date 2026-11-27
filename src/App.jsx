@@ -2584,7 +2584,19 @@ const App = () => {
         if (activeTab === 'edustat-app') return <EduStatApplication edustatAppData={filteredEdustatApp} schools={schools} manpower={manpower} ccNameMapping={ccNameMapping} />;
         if (activeTab === 'plan') return <PlanView data={processedData} allVisits={combinedVisits} manpower={manpower} jhpmsLab={combinedJhpmsLab} edustat={combinedEdustat} edustatMaster={edustatMaster} schools={schools} startDate={startDate} endDate={endDate} />;
         if (activeTab === 'compliance') return <ComplianceView data={processedData} />;
-        if (activeTab === 'reports') return <ReportsView data={processedData} />;
+        if (activeTab === 'reports') return (
+            <ReportsView
+                data={processedData}
+                jhpmsLab={combinedJhpmsLab}
+                edustat={combinedEdustat}
+                edustatMaster={edustatMaster}
+                manpower={manpower}
+                visits={combinedVisits}
+                startDate={startDate}
+                endDate={endDate}
+                ccNameMapping={ccNameMapping}
+            />
+        );
         if (activeTab === 'overall-analysis') return (
             <OverallAnalysis 
                 schools={schools} 

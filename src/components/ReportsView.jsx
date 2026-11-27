@@ -1,8 +1,40 @@
 import React, { useMemo } from 'react';
 import { Icons } from './Icons';
-import { exportToExcel } from '../utils';
+import { exportToExcel, parseDateRobust, formatDate } from '../utils';
 
-const ReportsView = ({ data }) => {
+const cleanUdise = (u) => {
+    const s = String(u ?? '').trim();
+    return s.endsWith('.0') ? s.slice(0, -2) : s;
+};
+
+const toYYYYMMDD = (dateInput) => {
+    if (!dateInput) return null;
+    const d = parseDateRobust(dateInput);
+    if (!d || isNaN(d.getTime())) return null;
+    const yyyy = d.getFullYear();
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    return `${yyyy}-${mm}-${dd}`;
+};
+
+const getValCI = (row, keyMatch) => {
+    if (!row) return null;
+    const lower = keyMatch.toLowerCase();
+    const key = Object.keys(row).find(k => k.toLowerCase().includes(lower));
+    return key ? row[key] : null;
+};
+
+const ReportsView = ({
+    data,
+    jhpmsLab = [],
+    edustat = [],
+    edustatMaster = [],
+    manpower = [],
+    visits = [],
+    startDate,
+    endDate,
+    ccNameMapping = {}
+}) => {
     const teamReport = useMemo(() => {
         return data.schools.map(s => {
             const isCompleted = s.uniqueVisits >= s.targetVisits;
@@ -25,6 +57,234 @@ const ReportsView = ({ data }) => {
             return a.Visitor_Name.localeCompare(b.Visitor_Name);
         });
     }, [data]);
+
+    // Build School-Wise Class & Instructor Details Report respecting active date range & filtered schools
+    const buildSchoolClassDetailsReport = () => {
+        const schoolsList = data?.schools || [];
+        if (schoolsList.length === 0) return [];
+
+        const validUdises = new Set(schoolsList.map(s => cleanUdise(s.udise_code || s.udise)).filter(Boolean));
+        const inDateRange = (dStr) => {
+            if (!dStr) return false;
+            if (startDate && dStr < startDate) return false;
+            if (endDate && dStr > endDate) return false;
+            return true;
+        };
+
+        // 1. Manpower lookup per UDISE (prefer Active/Working record if multiple exist)
+        const manpowerByUdise = {};
+        (manpower || []).forEach(m => {
+            const u = cleanUdise(m.udise || m.udise_code || getValCI(m, 'udise'));
+            if (!u || !validUdises.has(u)) return;
+            const rawStatus = String(m.status || m.working_status || getValCI(m, 'status') || '').trim();
+            const upperStatus = rawStatus.toUpperCase();
+            const isActive = upperStatus === '' || upperStatus.includes('WORKING') || upperStatus.includes('ACTIVE');
+            const name = String(m.instructorName || m.instructor_name || m.instructor || getValCI(m, 'instructor') || '').trim();
+            const joinDate = m.joiningDate || m.joining_date || getValCI(m, 'joining') || '';
+            const rec = { name, joinDate, status: rawStatus || (isActive ? 'WORKING' : 'VACANT'), isActive };
+            if (!manpowerByUdise[u] || isActive) {
+                manpowerByUdise[u] = rec;
+            }
+        });
+
+        // 2. JHPMS Lab aggregation (Logged Days, Theory, Practical, Smart, fallback ICT Instructor name)
+        const jhpmsByUdise = {};
+        (jhpmsLab || []).forEach(row => {
+            const u = cleanUdise(row.udise || row.udise_code || getValCI(row, 'udise'));
+            if (!u || !validUdises.has(u)) return;
+            const dStr = toYYYYMMDD(row.date || getValCI(row, 'date'));
+            if (!inDateRange(dStr)) return;
+
+            if (!jhpmsByUdise[u]) {
+                jhpmsByUdise[u] = { loggedDates: new Set(), theory: 0, practical: 0, smart: 0, mis: 0, ictTeacher: '' };
+            }
+            const g = jhpmsByUdise[u];
+            if (dStr) g.loggedDates.add(dStr);
+
+            const labType = String(row.labType || row.lab_type || getValCI(row, 'lab') || '').toUpperCase();
+            const subject = String(row.subject || getValCI(row, 'sub') || '').toUpperCase();
+            const tp = String(
+                row.theoryPractical ||
+                row.theory_practical ||
+                getValCI(row, 'theorypractical') ||
+                getValCI(row, 'theory/practical') ||
+                ''
+            ).toUpperCase();
+
+            if (subject.split(/[^A-Z0-9]+/).includes('MIS')) {
+                g.mis++;
+            } else if (labType.includes('ICT') && subject.includes('COMPUTER')) {
+                if (tp.includes('PRACTICAL')) g.practical++;
+                else g.theory++;
+                if (!g.ictTeacher) {
+                    const tName = String(row.subjectTeacher || row.subject_teacher || getValCI(row, 'teacher') || '').trim();
+                    if (tName) g.ictTeacher = tName;
+                }
+            } else if (labType.includes('SMART')) {
+                g.smart++;
+            }
+        });
+
+        // 3. EduStat Hours & Active Serials in Period
+        const edustatHoursByUdise = {};
+        const activeSerials = new Set();
+        (edustat || []).forEach(e => {
+            const u = cleanUdise(e.udise || e.udise_code || getValCI(e, 'udise'));
+            if (!u || !validUdises.has(u)) return;
+            const dStr = toYYYYMMDD(e.date || getValCI(e, 'date'));
+            if (!inDateRange(dStr)) return;
+            const hrs = Number(e.hours) || 0;
+            edustatHoursByUdise[u] = (edustatHoursByUdise[u] || 0) + hrs;
+            const serial = String(e.serial || '').trim();
+            if (serial && hrs > 0) activeSerials.add(serial);
+        });
+
+        // 4. EduStat Master Device Inventory & Sync Status
+        const devicesByUdise = {};
+        (edustatMaster || []).forEach(m => {
+            const u = cleanUdise(m.udise || m.udise_code || getValCI(m, 'udise'));
+            if (!u || !validUdises.has(u)) return;
+            if (!devicesByUdise[u]) devicesByUdise[u] = { total: 0, installed: 0, synced: 0, notSynced: 0 };
+            devicesByUdise[u].total++;
+            const isInst = String(m.installed || '').toUpperCase().trim() === 'YES';
+            const serial = String(m.serial || '').trim();
+            if (isInst) {
+                devicesByUdise[u].installed++;
+                if (serial && activeSerials.has(serial)) devicesByUdise[u].synced++;
+                else devicesByUdise[u].notSynced++;
+            }
+        });
+
+        // 5. All CC/DEF Visits in Period per School
+        const visitsByUdise = {};
+        (visits || []).forEach(v => {
+            const u = cleanUdise(v.udise_code || v.udise);
+            if (!u || !validUdises.has(u)) return;
+            const dStr = toYYYYMMDD(v.visit_date);
+            if (!inDateRange(dStr)) return;
+            if (!visitsByUdise[u]) visitsByUdise[u] = new Set();
+            visitsByUdise[u].add(dStr);
+        });
+
+        return schoolsList.map((s, idx) => {
+            const u = cleanUdise(s.udise_code || s.udise);
+            const rawCC = String(s.visitor_name || '').trim();
+            const ccName = rawCC ? (ccNameMapping[rawCC] || rawCC) : 'Unassigned';
+            const mp = manpowerByUdise[u] || null;
+            const jhp = jhpmsByUdise[u] || { loggedDates: new Set(), theory: 0, practical: 0, smart: 0, mis: 0, ictTeacher: '' };
+            const dev = devicesByUdise[u] || { total: 0, installed: 0, synced: 0, notSynced: 0 };
+            const eduHr = Number((edustatHoursByUdise[u] || 0).toFixed(2));
+
+            const instructorName = mp?.name || jhp.ictTeacher || 'Vacant / Not Assigned';
+            const instructorStatus = mp?.status || (jhp.ictTeacher ? 'Active (Log)' : 'VACANT');
+            const joiningDate = mp?.joinDate ? formatDate(mp.joinDate) : '-';
+            const loggedDays = jhp.loggedDates.size;
+            const theoryClass = jhp.theory;
+            const practicalClass = jhp.practical;
+            const totalIctClass = theoryClass + practicalClass;
+            const smartClass = jhp.smart;
+            const grandTotalClasses = totalIctClass + smartClass;
+
+            const visitSet = visitsByUdise[u] || (Array.isArray(s.visitDates) ? new Set(s.visitDates) : new Set());
+            const sortedVisitDates = Array.from(visitSet).sort();
+            const visitCount = sortedVisitDates.length;
+            const formattedVisitDates = sortedVisitDates.length > 0
+                ? sortedVisitDates.map(d => formatDate(d)).join(', ')
+                : 'No Visits';
+
+            // Diagnostic Remarks & Instructor Action Recommendation
+            const remarkParts = [];
+            const actionParts = [];
+            const isVacant = mp ? !mp.isActive : !jhp.ictTeacher;
+
+            if (isVacant) {
+                remarkParts.push(`Instructor Position Vacant (${instructorStatus})`);
+                actionParts.push('Escalate to HR/PM to recruit & deploy ICT Instructor immediately');
+            } else {
+                if (totalIctClass === 0 && eduHr === 0) {
+                    remarkParts.push('Critical: Zero ICT classes & 0 EduStat usage despite active instructor');
+                    actionParts.push('Unlock ICT Lab immediately, start daily Computer classes (Theory + Practical) & ensure JHPMS login');
+                } else {
+                    if (totalIctClass === 0) {
+                        remarkParts.push('No ICT Computer classes logged in JHPMS');
+                        actionParts.push('Log daily ICT Computer classes (minimum 2-3 periods/day) in JHPMS portal');
+                    } else if (practicalClass === 0 && theoryClass > 0) {
+                        remarkParts.push('Only Theory logged (0 Practical classes)');
+                        actionParts.push('Conduct hands-on Practical sessions alongside Theory classes');
+                    } else if (theoryClass === 0 && practicalClass > 0) {
+                        remarkParts.push('Only Practical logged (0 Theory classes)');
+                        actionParts.push('Balance curriculum with regular Theory sessions alongside Practicals');
+                    }
+                    if (eduHr === 0) {
+                        remarkParts.push('EduStat usage is 0 hrs (offline/not synced)');
+                        actionParts.push('Check PC power, internet & EduStat background sync service');
+                    }
+                }
+                if (smartClass === 0) {
+                    remarkParts.push('0 Smart Classes recorded');
+                    actionParts.push('Coordinate with Subject Teachers to conduct & log daily Smart Class sessions');
+                }
+            }
+
+            if (dev.notSynced > 0) {
+                remarkParts.push(`${dev.notSynced} of ${dev.installed} installed device(s) not syncing`);
+                actionParts.push(`Inspect & restore EduStat sync on ${dev.notSynced} offline device(s)`);
+            }
+            if (dev.total > dev.installed) {
+                remarkParts.push(`${dev.total - dev.installed} device(s) pending installation`);
+                actionParts.push(`Complete setup of ${dev.total - dev.installed} pending hardware unit(s)`);
+            }
+            if (visitCount === 0) {
+                remarkParts.push('No CC/DEF monitoring visit in period');
+                actionParts.push('Schedule priority CC/DEF supervision visit for audit & verification');
+            }
+
+            const finalRemarks = remarkParts.length > 0
+                ? remarkParts.join(' | ')
+                : 'Healthy: Regular ICT (Theory + Practical), Smart Class & EduStat sync on track';
+            const actionRecommendation = actionParts.length > 0
+                ? actionParts.join(' | ')
+                : 'Continue daily Theory + Practical classes, maintain Smart Class support & 100% EduStat device uptime';
+
+            return {
+                'Sl No': idx + 1,
+                'School Name': s.school_name || '-',
+                'Block': s.block || '-',
+                'Zone': s.zone || '-',
+                'Project Name': s.project_name || '-',
+                'District': s.district || '-',
+                'UDISE Code': u,
+                'CC/DEF Name': ccName,
+                'Instructor Name': instructorName,
+                'Instructor Status': instructorStatus,
+                'Joining Date of Instructor': joiningDate,
+                'JHPMS Logged Days': loggedDays,
+                'Theory Class': theoryClass,
+                'Practical Class': practicalClass,
+                'Total ICT Class': totalIctClass,
+                'Smart Class': smartClass,
+                'Total Classes (ICT+Smart)': grandTotalClasses,
+                'EduStat Hours': eduHr,
+                'Total Device': dev.total,
+                'Installed Device': dev.installed,
+                'Device Sync': dev.synced,
+                'Device Not Sync': dev.notSynced,
+                'No. of CC/DEF Visit': visitCount,
+                'All Visit Dates': formattedVisitDates,
+                'Final Remarks': finalRemarks,
+                'Action Recommendation for Instructor': actionRecommendation
+            };
+        });
+    };
+
+    const handleDownloadSchoolClassReport = () => {
+        const rows = buildSchoolClassDetailsReport();
+        if (!rows.length) {
+            alert('No schools available in the active filter selection.');
+            return;
+        }
+        exportToExcel(rows, `School_Wise_Class_Instructor_Details_${startDate || 'All'}_to_${endDate || 'All'}`);
+    };
 
     return (
         <div className="p-4 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -56,6 +316,19 @@ const ReportsView = ({ data }) => {
                     </div>
                 </div>
                 <button onClick={() => exportToExcel(teamReport, 'Team_Target_Raw_Data')} className="w-full bg-purple-600 text-white text-xs font-bold py-2 rounded hover:bg-purple-700 transition">
+                    DOWNLOAD EXCEL
+                </button>
+            </div>
+
+            <div className="portal-card h-auto p-4 hover:shadow-md transition">
+                <div className="flex items-center gap-3 mb-3">
+                    <div className="p-2 bg-indigo-50 rounded text-indigo-600"><Icons.School className="w-6 h-6" /></div>
+                    <div className="text-left">
+                        <h3 className="font-bold text-gray-700 text-sm">School Wise Class & Instructor Report</h3>
+                        <p className="text-xs text-gray-500">Theory/Practical, Smart, EduStat, Device Sync, Visits & Action Plan per school.</p>
+                    </div>
+                </div>
+                <button onClick={handleDownloadSchoolClassReport} className="w-full bg-indigo-600 text-white text-xs font-bold py-2 rounded hover:bg-indigo-700 transition">
                     DOWNLOAD EXCEL
                 </button>
             </div>
