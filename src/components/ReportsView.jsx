@@ -1,6 +1,6 @@
 import React, { useMemo } from 'react';
 import { Icons } from './Icons';
-import { exportToExcel, parseDateRobust, formatDate } from '../utils';
+import { exportToExcel, exportMultiSheetToExcel, parseDateRobust, formatDate } from '../utils';
 
 const cleanUdise = (u) => {
     const s = String(u ?? '').trim();
@@ -277,6 +277,133 @@ const ReportsView = ({
         });
     };
 
+    const handleDownloadTeamTargetReport = () => {
+        if (!teamReport.length) {
+            alert('No school target data available in the active filter selection.');
+            return;
+        }
+
+        const schoolsList = data?.schools || [];
+        // Dynamic maximum pending/target buckets across the active filtered schools
+        const maxBucket = Math.max(
+            0,
+            ...schoolsList.map(s => {
+                const t = Number(s.targetVisits) || 0;
+                const u = Number(s.uniqueVisits) || 0;
+                return Math.max(t, Math.max(0, t - u));
+            })
+        );
+
+        const buildPendingSummarySheet = (groupKeyFn, labelColName) => {
+            const groups = {};
+            schoolsList.forEach(s => {
+                const { key, extra } = groupKeyFn(s);
+                if (!groups[key]) {
+                    groups[key] = {
+                        label: key,
+                        extra,
+                        totalSchools: 0,
+                        totalTarget: 0,
+                        totalAchieved: 0,
+                        totalPendingVisits: 0,
+                        buckets: Array(maxBucket + 1).fill(0)
+                    };
+                }
+                const g = groups[key];
+                const t = Number(s.targetVisits) || 0;
+                const u = Number(s.uniqueVisits) || 0;
+                const pendingGap = Math.max(0, t - u);
+
+                g.totalSchools += 1;
+                g.totalTarget += t;
+                g.totalAchieved += u;
+                g.totalPendingVisits += pendingGap;
+                if (pendingGap <= maxBucket) {
+                    g.buckets[pendingGap] += 1;
+                }
+                if (extra && g.extra instanceof Set && s.district) {
+                    g.extra.add(s.district);
+                }
+            });
+
+            const sortedGroups = Object.values(groups).sort((a, b) =>
+                b.totalPendingVisits - a.totalPendingVisits || a.label.localeCompare(b.label)
+            );
+
+            const colTotals = {
+                totalSchools: 0,
+                totalTarget: 0,
+                totalAchieved: 0,
+                totalPendingVisits: 0,
+                buckets: Array(maxBucket + 1).fill(0)
+            };
+
+            const rows = sortedGroups.map((g, idx) => {
+                colTotals.totalSchools += g.totalSchools;
+                colTotals.totalTarget += g.totalTarget;
+                colTotals.totalAchieved += g.totalAchieved;
+                colTotals.totalPendingVisits += g.totalPendingVisits;
+
+                const row = {
+                    'Sl No': idx + 1,
+                    [labelColName]: g.label
+                };
+                if (g.extra instanceof Set) {
+                    row['District(s)'] = Array.from(g.extra).sort().join(', ') || '-';
+                }
+                row['Total Schools'] = g.totalSchools;
+                row['Total Target Visits'] = g.totalTarget;
+                row['Visits Achieved'] = g.totalAchieved;
+                row['Total Pending Visits'] = g.totalPendingVisits;
+
+                for (let k = 0; k <= maxBucket; k++) {
+                    colTotals.buckets[k] += g.buckets[k];
+                    row[`${k} Pending`] = g.buckets[k];
+                }
+                return row;
+            });
+
+            // Grand Total row (Column-wise Totals)
+            const totalRow = {
+                'Sl No': '',
+                [labelColName]: 'GRAND TOTAL'
+            };
+            if (sortedGroups.some(g => g.extra instanceof Set)) {
+                totalRow['District(s)'] = '';
+            }
+            totalRow['Total Schools'] = colTotals.totalSchools;
+            totalRow['Total Target Visits'] = colTotals.totalTarget;
+            totalRow['Visits Achieved'] = colTotals.totalAchieved;
+            totalRow['Total Pending Visits'] = colTotals.totalPendingVisits;
+            for (let k = 0; k <= maxBucket; k++) {
+                totalRow[`${k} Pending`] = colTotals.buckets[k];
+            }
+            rows.push(totalRow);
+
+            return rows;
+        };
+
+        const ccPendingSummary = buildPendingSummarySheet((s) => {
+            const rawCC = String(s.visitor_name || '').trim();
+            const ccName = rawCC ? (ccNameMapping[rawCC] || rawCC) : 'Unassigned';
+            return { key: ccName, extra: new Set() };
+        }, 'CC / DEF Name');
+
+        const projectPendingSummary = buildPendingSummarySheet((s) => {
+            const projName = String(s.project_name || '').trim() || 'Unassigned';
+            return { key: projName, extra: null };
+        }, 'Project Name');
+
+        exportMultiSheetToExcel(
+            [
+                { name: 'Team_Target_Raw_Data', data: teamReport },
+                { name: 'CC_DEF_Wise_Pending_Summary', data: ccPendingSummary },
+                { name: 'Project_Wise_Pending_Summary', data: projectPendingSummary }
+            ],
+            'Team_Target_Raw_Data'
+        );
+    };
+
     const handleDownloadSchoolClassReport = () => {
         const rows = buildSchoolClassDetailsReport();
         if (!rows.length) {
@@ -315,7 +442,7 @@ const ReportsView = ({
                         <p className="text-xs text-gray-500">Detailed target vs achievement list per visitor & school.</p>
                     </div>
                 </div>
-                <button onClick={() => exportToExcel(teamReport, 'Team_Target_Raw_Data')} className="w-full bg-purple-600 text-white text-xs font-bold py-2 rounded hover:bg-purple-700 transition">
+                <button onClick={handleDownloadTeamTargetReport} className="w-full bg-purple-600 text-white text-xs font-bold py-2 rounded hover:bg-purple-700 transition">
                     DOWNLOAD EXCEL
                 </button>
             </div>
