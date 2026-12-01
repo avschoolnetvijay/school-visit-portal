@@ -2587,6 +2587,7 @@ const App = () => {
         if (activeTab === 'reports') return (
             <ReportsView
                 data={processedData}
+                allSchools={schools}
                 jhpmsLab={combinedJhpmsLab}
                 edustat={combinedEdustat}
                 edustatMaster={edustatMaster}
@@ -2594,7 +2595,9 @@ const App = () => {
                 visits={combinedVisits}
                 startDate={startDate}
                 endDate={endDate}
+                workingDays={workingDays}
                 ccNameMapping={ccNameMapping}
+                selectedFilters={{ zones: selZones, projects: selProjects, districts: selDistricts, blocks: selBlocks, ccs: selCCs }}
             />
         );
         if (activeTab === 'overall-analysis') return (

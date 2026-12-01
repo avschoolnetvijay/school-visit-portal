@@ -1,6 +1,7 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Icons } from './Icons';
 import { exportToExcel, exportMultiSheetToExcel, parseDateRobust, formatDate } from '../utils';
+import { exportCcActivityReportExcel } from '../ccActivityReportExcel';
 
 const cleanUdise = (u) => {
     const s = String(u ?? '').trim();
@@ -26,6 +27,7 @@ const getValCI = (row, keyMatch) => {
 
 const ReportsView = ({
     data,
+    allSchools = [],
     jhpmsLab = [],
     edustat = [],
     edustatMaster = [],
@@ -33,8 +35,11 @@ const ReportsView = ({
     visits = [],
     startDate,
     endDate,
-    ccNameMapping = {}
+    workingDays,
+    ccNameMapping = {},
+    selectedFilters = {}
 }) => {
+    const [isGeneratingCcReport, setIsGeneratingCcReport] = useState(false);
     const teamReport = useMemo(() => {
         return data.schools.map(s => {
             const isCompleted = s.uniqueVisits >= s.targetVisits;
@@ -413,6 +418,32 @@ const ReportsView = ({
         exportToExcel(rows, `School_Wise_Class_Instructor_Details_${startDate || 'All'}_to_${endDate || 'All'}`);
     };
 
+    const handleDownloadCcActivityReport = async () => {
+        if (isGeneratingCcReport) return;
+        setIsGeneratingCcReport(true);
+        try {
+            await exportCcActivityReportExcel({
+                filteredSchools: data?.schools || [],
+                allSchools: allSchools.length > 0 ? allSchools : (data?.schools || []),
+                jhpmsLab,
+                edustat,
+                edustatMaster,
+                manpower,
+                visits,
+                startDate,
+                endDate,
+                workingDays,
+                ccNameMapping,
+                selectedFilters,
+            });
+        } catch (err) {
+            console.error('Error generating CC/DEF Activity Report:', err);
+            alert('Failed to generate CC/DEF Activity Report: ' + (err?.message || 'Unknown error'));
+        } finally {
+            setIsGeneratingCcReport(false);
+        }
+    };
+
     return (
         <div className="p-4 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {[
@@ -457,6 +488,23 @@ const ReportsView = ({
                 </div>
                 <button onClick={handleDownloadSchoolClassReport} className="w-full bg-indigo-600 text-white text-xs font-bold py-2 rounded hover:bg-indigo-700 transition">
                     DOWNLOAD EXCEL
+                </button>
+            </div>
+
+            <div className="portal-card h-auto p-4 hover:shadow-md transition border-amber-200/70">
+                <div className="flex items-center gap-3 mb-3">
+                    <div className="p-2 bg-amber-50 rounded text-amber-700"><Icons.Plan className="w-6 h-6" /></div>
+                    <div className="text-left">
+                        <h3 className="font-bold text-gray-700 text-sm">CC/DEF Weekly & Monthly Activity Report</h3>
+                        <p className="text-xs text-gray-500">Protected 4-sheet format: Executive Summary + Trend (↑/↓), Pre-filled School Details, Gaps Tracker & Master List.</p>
+                    </div>
+                </div>
+                <button
+                    onClick={handleDownloadCcActivityReport}
+                    disabled={isGeneratingCcReport}
+                    className="w-full bg-amber-600 text-white text-xs font-bold py-2 rounded hover:bg-amber-700 disabled:opacity-60 transition"
+                >
+                    {isGeneratingCcReport ? 'GENERATING EXCEL...' : 'DOWNLOAD EXCEL'}
                 </button>
             </div>
         </div>

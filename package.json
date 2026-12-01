@@ -14,6 +14,7 @@
   "dependencies": {
     "@supabase/supabase-js": "^2.106.2",
     "apexcharts": "^5.13.0",
+    "exceljs": "^4.4.0",
     "idb-keyval": "^6.2.4",
     "open-location-code": "^1.0.3",
     "pptxgenjs": "^4.0.1",
