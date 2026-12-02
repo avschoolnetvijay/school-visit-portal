@@ -2,6 +2,7 @@ import React, { useState, useMemo } from 'react';
 import { formatDate, exportToExcel, parseDateRobust } from '../utils';
 import ReactApexChart from 'react-apexcharts';
 import { OpenLocationCode } from 'open-location-code';
+import { computeVisit360FullAudit } from '../visit360AuditUtils';
 
 // ─── Inline SVG Icons ──────────────────────────────────────────────────────────
 const UserGroupIcon = ({ className }) => (
@@ -259,6 +260,10 @@ export default function CcDefAnalysis({ schools = [], visits = [], jhpmsLab = []
     const [selectedAnalysisTab, setSelectedAnalysisTab] = useState('performance');
     const [selectedPreBriefUdise, setSelectedPreBriefUdise] = useState(null);
     const [expandedInsights, setExpandedInsights] = useState({});
+    const [auditFilter, setAuditFilter] = useState('all');
+    const [auditViewMode, setAuditViewMode] = useState('timeline');
+    const [collapsedAuditDays, setCollapsedAuditDays] = useState({});
+    const [expandedEduGapDays, setExpandedEduGapDays] = useState({});
     const toggleInsight = (id) => {
         setExpandedInsights(prev => ({ ...prev, [id]: !prev[id] }));
     };
@@ -1596,68 +1601,62 @@ export default function CcDefAnalysis({ schools = [], visits = [], jhpmsLab = []
         return Array.from(dates).sort().reverse();
     }, [cc360RecordsByDate, portalVisitsByDate]);
 
-    // Summary statistics for Visit 360 tracking
-    const trackingStats = useMemo(() => {
-        let totalShiftHours = 0;
-        let activeDaysCount = 0;
-        let schoolVisitsCount360 = 0;
-        let schoolVisitsDuration360 = 0;
-        let discrepancyCount = 0;
-
-        Object.entries(cc360RecordsByDate).forEach(([date, records]) => {
-            const dayInOut = records.find(r => String(r.visit_type).toLowerCase().includes('day'));
-            if (dayInOut) {
-                activeDaysCount++;
-                totalShiftHours += parseFloat(dayInOut.duration) || 0;
-            }
-
-            const schoolRecs = records.filter(r => String(r.visit_type).toLowerCase().includes('school'));
-            schoolVisitsCount360 += schoolRecs.length;
-            schoolRecs.forEach(r => {
-                schoolVisitsDuration360 += parseFloat(r.duration) || 0;
-            });
+    // Full Visit 360 + Portal Submit + JHPMS/EduStat Audit Statistics & Paired Day Breakdowns
+    const visit360Audit = useMemo(() => {
+        return computeVisit360FullAudit({
+            cc360RecordsByDate,
+            portalVisitsByDate,
+            assignedSchoolUdises: profile?.assignedSchoolUdises || new Set(),
+            jhpmsByUdiseMap,
+            edustatByUdiseMap,
+            startDate,
+            endDate,
+            udiseToPlusCodeMap,
+            schoolsMap,
+            calculateAddressDistanceMeters,
         });
+    }, [
+        cc360RecordsByDate,
+        portalVisitsByDate,
+        profile,
+        jhpmsByUdiseMap,
+        edustatByUdiseMap,
+        startDate,
+        endDate,
+        udiseToPlusCodeMap,
+        schoolsMap,
+    ]);
 
-        // Count mismatches
-        sortedActivityDates.forEach(date => {
-            const recs360 = cc360RecordsByDate[date] || [];
-            const recsPortal = portalVisitsByDate[date] || [];
-            
-            const schoolUdises360 = new Set(
-                recs360
-                    .filter(r => String(r.visit_type).toLowerCase().includes('school'))
-                    .map(r => String(r.udise_code || '').trim())
-                    .filter(Boolean)
-            );
+    const trackingStats = visit360Audit.summary;
 
-            const schoolUdisesPortal = new Set(
-                recsPortal
-                    .map(v => String(v.udise_code || '').trim())
-                    .filter(Boolean)
-            );
+    const filteredAuditDays = useMemo(() => {
+        const list = visit360Audit.dayAudits || [];
+        if (auditFilter === 'all') return list;
+        if (auditFilter === 'mismatch') return list.filter(d => d.flags.hasMismatch);
+        if (auditFilter === 'late_submit') return list.filter(d => d.flags.hasLateSubmit);
+        if (auditFilter === 'over_1km') return list.filter(d => d.flags.hasOver1Km);
+        if (auditFilter === 'auto_out') return list.filter(d => d.flags.hasAutoOut);
+        if (auditFilter === 'below_4hr') return list.filter(d => d.flags.isBelow4HrDay);
+        if (auditFilter === 'jhpms_no_edu') return list.filter(d => d.flags.hasJhpmsEduGap);
+        return list;
+    }, [visit360Audit, auditFilter]);
 
-            // Mismatch: portal has school but 360 doesn't
-            schoolUdisesPortal.forEach(u => {
-                if (!schoolUdises360.has(u)) discrepancyCount++;
-            });
-
-            // Mismatch: 360 has school but portal doesn't
-            schoolUdises360.forEach(u => {
-                if (!schoolUdisesPortal.has(u)) discrepancyCount++;
-            });
-        });
-
-        const avgShift = activeDaysCount > 0 ? (totalShiftHours / activeDaysCount).toFixed(1) : 0;
-        const avgSchoolTime = schoolVisitsCount360 > 0 ? ((schoolVisitsDuration360 * 60) / schoolVisitsCount360).toFixed(0) : 0;
-
-        return {
-            totalShiftHours: totalShiftHours.toFixed(1),
-            activeDaysCount,
-            avgShift,
-            avgSchoolTime,
-            discrepancyCount
-        };
-    }, [cc360RecordsByDate, portalVisitsByDate, sortedActivityDates]);
+    const handleExportVisit360Audit = () => {
+        const rows = visit360Audit.exceptionRows.map((r, idx) => ({
+            'Sl No': idx + 1,
+            'Date': formatDate(r.date),
+            'CC / DEF': selectedCC,
+            'School Name': r.schoolName,
+            'UDISE': r.udise,
+            'Audit Finding': r.category,
+            'Details': r.detail,
+        }));
+        if (!rows.length) {
+            alert('No audit exceptions found for the selected CC & date range.');
+            return;
+        }
+        exportToExcel(rows, `Visit360_Compliance_Audit_${selectedCC.replace(/[^a-zA-Z0-9]+/g, '_')}`);
+    };
 
     // Simple helper to format HH:MM:SS to HH:MM AM/PM
     const formatTimeAMPM = (timeStr) => {
@@ -2888,298 +2887,483 @@ export default function CcDefAnalysis({ schools = [], visits = [], jhpmsLab = []
                         </>
                     )}
 
-                    {selectedAnalysisTab === 'visit360' && (
+                    {selectedAnalysisTab === 'visit360' && (() => {
+                        const sAudit = trackingStats.submitAudit || {};
+                        const filterTabs = [
+                            { id: 'all', label: 'All Days', count: visit360Audit.dayAudits.length },
+                            { id: 'mismatch', label: 'Sync Mismatches', count: visit360Audit.dayAudits.filter(d => d.flags.hasMismatch).length },
+                            { id: 'late_submit', label: 'Late / After-4PM Submit', count: visit360Audit.dayAudits.filter(d => d.flags.hasLateSubmit).length },
+                            { id: 'auto_out', label: 'Auto Visit-Out', count: visit360Audit.dayAudits.filter(d => d.flags.hasAutoOut).length },
+                            { id: 'over_1km', label: 'In/Out > 1 KM', count: visit360Audit.dayAudits.filter(d => d.flags.hasOver1Km).length },
+                            { id: 'below_4hr', label: '< 4 Hrs in Schools', count: visit360Audit.dayAudits.filter(d => d.flags.isBelow4HrDay).length },
+                            { id: 'jhpms_no_edu', label: 'JHPMS Yes / EduStat No', count: visit360Audit.dayAudits.filter(d => d.flags.hasJhpmsEduGap).length },
+                        ];
+
+                        const renderDistPill = (distObj) => {
+                            if (!distObj) return null;
+                            const distVal = distObj.distance;
+                            const prefixSymbol = distObj.isApprox ? '≈' : '';
+                            const label = distVal < 1000 ? `${prefixSymbol}${distVal.toFixed(0)}m` : `${prefixSymbol}${(distVal / 1000).toFixed(1)} km`;
+                            let colorClass = 'bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-400 border-emerald-200 dark:border-emerald-900/40';
+                            if (distVal > 1000) {
+                                colorClass = 'bg-rose-100 dark:bg-rose-950/40 text-rose-700 dark:text-rose-400 border-rose-300 dark:border-rose-800';
+                            } else if (distVal > 500) {
+                                colorClass = 'bg-rose-50 dark:bg-rose-950/30 text-rose-700 dark:text-rose-400 border-rose-200 dark:border-rose-900/40';
+                            } else if (distVal >= 100) {
+                                colorClass = 'bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-400 border-amber-200 dark:border-amber-900/40';
+                            }
+                            return (
+                                <span className={`px-2 py-0.5 rounded-md border text-[11px] font-bold ${colorClass}`} title={distObj.tooltip}>
+                                    📍 In/Out Dist: {label}
+                                </span>
+                            );
+                        };
+
+                        const renderSubmitPill = (submitEval) => {
+                            if (!submitEval || submitEval.status === 'NO_SUBMIT_TIME') {
+                                return (
+                                    <span className="px-2 py-0.5 rounded-md border text-[11px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border-slate-200 dark:border-slate-700">
+                                        No submitdate
+                                    </span>
+                                );
+                            }
+                            let cls = 'bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-400 border-emerald-200 dark:border-emerald-800';
+                            if (submitEval.isGap) {
+                                cls = 'bg-rose-100 dark:bg-rose-950/40 text-rose-700 dark:text-rose-400 border-rose-300 dark:border-rose-800';
+                            } else if (submitEval.isGrace) {
+                                cls = 'bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-400 border-amber-200 dark:border-amber-800';
+                            } else if (submitEval.status === 'SAME_DAY_OK_NO_360') {
+                                cls = 'bg-cyan-50 dark:bg-cyan-950/30 text-cyan-700 dark:text-cyan-400 border-cyan-200 dark:border-cyan-800';
+                            }
+                            return (
+                                <div className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold flex flex-wrap items-center gap-1.5 ${cls}`}>
+                                    <span>⏱ {submitEval.label}:</span>
+                                    <span className="font-semibold opacity-90">{submitEval.shortText}</span>
+                                </div>
+                            );
+                        };
+
+                        const renderTrackingCardBody = (s360, distObj, isAutoOut, isOver1Km) => (
+                            <div className="space-y-2.5">
+                                <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
+                                    <span className="bg-teal-50 dark:bg-teal-950/30 text-teal-700 dark:text-teal-400 px-2 py-0.5 rounded-md border border-teal-200/70 dark:border-teal-900/40">
+                                        In: {formatTimeAMPM(s360.in_time)}
+                                    </span>
+                                    <span className="bg-rose-50 dark:bg-rose-950/30 text-rose-700 dark:text-rose-400 px-2 py-0.5 rounded-md border border-rose-200/70 dark:border-rose-900/40">
+                                        Out: {formatTimeAMPM(s360.out_time)}
+                                    </span>
+                                    <span className="bg-indigo-50 dark:bg-indigo-950/30 text-indigo-700 dark:text-indigo-400 px-2 py-0.5 rounded-md border border-indigo-200/70 dark:border-indigo-900/40">
+                                        Duration: {Number(s360.duration || 0).toFixed(1)} Hrs
+                                    </span>
+                                    {renderDistPill(distObj)}
+                                    {isAutoOut && (
+                                        <span className="px-2 py-0.5 rounded-md border text-[11px] font-extrabold bg-orange-100 dark:bg-orange-950/40 text-orange-800 dark:text-orange-300 border-orange-300 dark:border-orange-800">
+                                            🚪 In Only — Auto Visit-Out
+                                        </span>
+                                    )}
+                                    {isOver1Km && (
+                                        <span className="px-2 py-0.5 rounded-md border text-[11px] font-extrabold bg-rose-100 dark:bg-rose-950/40 text-rose-700 dark:text-rose-400 border-rose-300 dark:border-rose-800">
+                                            &gt; 1 KM Gap
+                                        </span>
+                                    )}
+                                </div>
+                                <div className="text-[10.5px] text-slate-500 dark:text-slate-400 space-y-1 bg-slate-50 dark:bg-slate-950/40 p-2.5 rounded-lg border border-slate-100 dark:border-slate-800/60">
+                                    <div><strong className="text-slate-700 dark:text-slate-300">GPS Entry:</strong> {s360.in_address || 'Address not captured'}</div>
+                                    {s360.out_address && (
+                                        <div><strong className="text-slate-700 dark:text-slate-300">GPS Exit:</strong> {s360.out_address}</div>
+                                    )}
+                                    {s360.remarks && (
+                                        <div className={`pt-1 border-t border-slate-200/60 dark:border-slate-800/60 ${isAutoOut ? 'text-orange-700 dark:text-orange-300 font-semibold' : 'italic'}`}>
+                                            <strong>Remarks:</strong> {s360.remarks}
+                                        </div>
+                                    )}
+                                </div>
+                            </div>
+                        );
+
+                        return (
                         <div className="space-y-4 animate-fade-in">
-                            {/* Summary Card Grid */}
-                            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-                                <div className="bg-white dark:bg-slate-900 border border-slate-150 dark:border-slate-800 p-4 rounded-2xl shadow-sm">
-                                    <div className="text-[10px] uppercase font-bold text-gray-400 dark:text-slate-500 tracking-wider">Tracked Shift Days</div>
-                                    <div className="text-2xl font-black text-teal-700 dark:text-teal-400 mt-1">{trackingStats.activeDaysCount} Days</div>
-                                    <div className="text-[10px] text-gray-500 mt-0.5">With Day In/Out logged</div>
-                                </div>
-                                <div className="bg-white dark:bg-slate-900 border border-slate-150 dark:border-slate-800 p-4 rounded-2xl shadow-sm">
-                                    <div className="text-[10px] uppercase font-bold text-gray-400 dark:text-slate-500 tracking-wider">Total Shift Hours</div>
-                                    <div className="text-2xl font-black text-cyan-700 dark:text-cyan-400 mt-1">{trackingStats.totalShiftHours} Hrs</div>
-                                    <div className="text-[10px] text-gray-500 mt-0.5">Accumulated duty time</div>
-                                </div>
-                                <div className="bg-white dark:bg-slate-900 border border-slate-150 dark:border-slate-800 p-4 rounded-2xl shadow-sm">
-                                    <div className="text-[10px] uppercase font-bold text-gray-400 dark:text-slate-500 tracking-wider">Avg Shift Duration</div>
-                                    <div className="text-2xl font-black text-indigo-700 dark:text-indigo-400 mt-1">{trackingStats.avgShift} Hrs/Day</div>
-                                    <div className="text-[10px] text-gray-500 mt-0.5">Average time on field</div>
-                                </div>
-                                <div className="bg-white dark:bg-slate-900 border border-slate-150 dark:border-slate-800 p-4 rounded-2xl shadow-sm">
-                                    <div className="text-[10px] uppercase font-bold text-gray-400 dark:text-slate-500 tracking-wider">Sync Mismatches</div>
-                                    <div className={`text-2xl font-black mt-1 ${trackingStats.discrepancyCount > 0 ? 'text-rose-600 dark:text-rose-450' : 'text-emerald-600'}`}>{trackingStats.discrepancyCount} Alerts</div>
-                                    <div className="text-[10px] text-gray-500 mt-0.5">Log vs Portal discrepancies</div>
-                                </div>
-                            </div>
-
-                            {/* Daily timeline list */}
-                            <div className="space-y-8">
-                                {sortedActivityDates.length === 0 ? (
-                                    <div className="bg-white dark:bg-slate-900 border border-slate-150 dark:border-slate-800 rounded-2xl p-10 text-center text-gray-400 dark:text-slate-500">
-                                        <ClockIcon className="w-10 h-10 mx-auto mb-2 opacity-35" />
-                                        <p className="text-sm font-bold">No Visit 360 Logs or Portal Visits found in this range.</p>
-                                        <p className="text-xs mt-1">Please check range or upload logs in Setup.</p>
+                            {/* Executive Audit Summary Dashboard (Before Details) */}
+                            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm space-y-3">
+                                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
+                                    <div>
+                                        <h3 className="text-xs font-black uppercase tracking-wider text-slate-800 dark:text-slate-100 flex items-center gap-2">
+                                            <ClockIcon className="w-4 h-4 text-teal-600" />
+                                            Visit 360 &amp; Compliance Audit Summary
+                                        </h3>
+                                        <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                                            School vs 360 Sync, Field Duration (&lt;4h), In/Out GPS (&gt;1km), Auto Visit-Out, JHPMS vs EduStat &amp; Submit Time (≤ Out+1h &amp; ≤ 4 PM)
+                                        </p>
                                     </div>
-                                ) : (
-                                    sortedActivityDates.map(date => {
-                                        const recs360 = cc360RecordsByDate[date] || [];
-                                         const recsPortalRaw = portalVisitsByDate[date] || [];
-                                         
-                                         // Merge duplicate portal visits to the same school on the same day (e.g. ICT + Smart)
-                                         const recsPortal = [];
-                                         const portalGroups = {};
-                                         recsPortalRaw.forEach(vp => {
-                                             const u = String(vp.udise_code || '').trim();
-                                             if (!portalGroups[u]) {
-                                                 portalGroups[u] = [];
-                                             }
-                                             portalGroups[u].push(vp);
-                                         });
-                                         Object.entries(portalGroups).forEach(([udise, visits]) => {
-                                             if (visits.length === 1) {
-                                                 recsPortal.push(visits[0]);
-                                             } else {
-                                                 const base = { ...visits[0] };
-                                                 const types = visits.map(v => String(v.visit_type || '').toLowerCase());
-                                                 const hasIct = types.some(t => t.includes('ict'));
-                                                 const hasSmart = types.some(t => t.includes('smart'));
-                                                 
-                                                 if (hasIct && hasSmart) {
-                                                     base.visit_type = 'ICT + Smart';
-                                                 } else {
-                                                     const uniqueTypes = Array.from(new Set(visits.map(v => v.visit_type).filter(Boolean)));
-                                                     base.visit_type = uniqueTypes.join(' + ');
-                                                 }
-                                                 
-                                                 const uniqueTimes = Array.from(new Set(visits.map(v => v.visit_time).filter(Boolean)));
-                                                 if (uniqueTimes.length > 0) {
-                                                     base.visit_time = uniqueTimes.join(' / ');
-                                                 }
-                                                 recsPortal.push(base);
-                                             }
-                                         });
-                                        
-                                        const dayInOut = recs360.find(r => String(r.visit_type).toLowerCase().includes('day'));
-                                        const schools360 = recs360.filter(r => String(r.visit_type).toLowerCase().includes('school'));
-                                        
-                                        // Match school visits by UDISE
-                                        const matchedVisits = [];
-                                        const portalOnlyVisits = [];
-                                        const trackingOnlyVisits = [];
-                                        
-                                        const udisesIn360 = new Set();
-                                        schools360.forEach(s360 => {
-                                            const u360 = String(s360.udise_code || '').trim();
-                                            udisesIn360.add(u360);
-                                            
-                                            // Find match in portal
-                                            const matchPortal = recsPortal.find(vp => String(vp.udise_code || '').trim() === u360);
-                                            if (matchPortal) {
-                                                matchedVisits.push({ tracking: s360, portal: matchPortal });
-                                            } else {
-                                                trackingOnlyVisits.push(s360);
-                                            }
-                                        });
-                                        
-                                        recsPortal.forEach(vp => {
-                                            const up = String(vp.udise_code || '').trim();
-                                            if (!udisesIn360.has(up)) {
-                                                portalOnlyVisits.push(vp);
-                                            }
-                                        });
+                                    <div className="flex items-center gap-2">
+                                        <div className="inline-flex rounded-lg bg-slate-100 dark:bg-slate-800 p-0.5 border border-slate-200 dark:border-slate-700">
+                                            <button
+                                                onClick={() => setAuditViewMode('timeline')}
+                                                className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition ${auditViewMode === 'timeline' ? 'bg-white dark:bg-slate-900 text-teal-700 dark:text-teal-400 shadow-sm' : 'text-slate-600 dark:text-slate-400'}`}
+                                            >
+                                                Day Timeline
+                                            </button>
+                                            <button
+                                                onClick={() => setAuditViewMode('table')}
+                                                className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition ${auditViewMode === 'table' ? 'bg-white dark:bg-slate-900 text-teal-700 dark:text-teal-400 shadow-sm' : 'text-slate-600 dark:text-slate-400'}`}
+                                            >
+                                                Exceptions Table ({visit360Audit.exceptionRows.length})
+                                            </button>
+                                        </div>
+                                        <button
+                                            onClick={handleExportVisit360Audit}
+                                            className="px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-[11px] font-bold shadow-sm transition"
+                                        >
+                                            Export Audit Excel
+                                        </button>
+                                    </div>
+                                </div>
 
-                                        return (
-                                            <div key={date} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800/80 rounded-2xl overflow-hidden shadow-md hover:shadow-lg transition-all duration-300">
-                                                {/* Day Header */}
-                                                <div className="bg-slate-50 dark:bg-slate-800/60 px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap justify-between items-center gap-4 border-l-[6px] border-l-indigo-650 dark:border-l-indigo-500">
-                                                    <div className="flex items-center gap-2.5">
-                                                        <div className="p-1.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 text-indigo-650 dark:text-indigo-400">
-                                                            <CalendarIcon className="w-4 h-4" />
-                                                        </div>
-                                                        <span className="text-base font-extrabold text-slate-850 dark:text-white tracking-tight">{formatDate(date)}</span>
-                                                        <span className="text-[10px] bg-indigo-100/50 dark:bg-indigo-950/30 text-indigo-700 dark:text-indigo-400 px-2.5 py-1 rounded-full font-bold uppercase tracking-wider">{new Date(date).toLocaleDateString('en-IN', { weekday: 'long' })}</span>
-                                                    </div>
-                                                    <div className="text-xs font-bold text-slate-650 dark:text-slate-300">
-                                                        {dayInOut ? (
-                                                            <span className="flex items-center gap-1.5 bg-white dark:bg-slate-900 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 shadow-sm">
-                                                                <ClockIcon className="w-3.5 h-3.5 text-teal-650" />
-                                                                Shift: <strong className="text-teal-700 dark:text-teal-400">{formatTimeAMPM(dayInOut.in_time)} - {formatTimeAMPM(dayInOut.out_time)}</strong> ({dayInOut.duration.toFixed(1)} Hrs)
-                                                            </span>
-                                                        ) : (
-                                                            <span className="text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/20 px-3 py-1.5 rounded-lg border border-amber-200/50 flex items-center gap-1">
-                                                                ⚠️ Shift Log Missing (No Day In/Out)
-                                                            </span>
-                                                        )}
-                                                    </div>
-                                                </div>
+                                {/* Row 1: Field Operations & Sync Mismatch Split */}
+                                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                                    <div className="bg-slate-50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/60 p-3.5 rounded-xl">
+                                        <div className="text-[10px] uppercase font-bold text-slate-500 tracking-wider">Tracked Shift &amp; Avg</div>
+                                        <div className="text-xl font-black text-teal-700 dark:text-teal-400 mt-1">{trackingStats.activeDaysCount} Days <span className="text-sm font-bold text-slate-500">· {trackingStats.totalShiftHours}h</span></div>
+                                        <div className="text-[11px] text-slate-500 mt-0.5">Avg Shift: <strong>{trackingStats.avgShift}h/day</strong> · Avg School: <strong>{trackingStats.avgSchoolTime}m</strong></div>
+                                    </div>
 
-                                                {/* Day Timeline Details */}
-                                                <div className="p-5 grid grid-cols-1 lg:grid-cols-2 gap-6 bg-slate-50 dark:bg-slate-900/50 lg:divide-x lg:divide-slate-200 lg:dark:divide-slate-800">
-                                                    {/* Left Side: 360 Tracking Logs */}
-                                                    <div className="space-y-4 pr-0 lg:pr-3">
-                                                        <h4 className="text-[11px] uppercase tracking-wider font-extrabold text-teal-800 dark:text-teal-400 flex items-center gap-1.5 pb-2 border-b border-dashed border-slate-200 dark:border-slate-800 mb-3">
-                                                            <ClockIcon className="w-3.5 h-3.5" /> Visit 360 App GPS Tracking Logs
-                                                        </h4>
+                                    <button
+                                        onClick={() => setAuditFilter(auditFilter === 'mismatch' ? 'all' : 'mismatch')}
+                                        className={`text-left p-3.5 rounded-xl border transition ${auditFilter === 'mismatch' ? 'ring-2 ring-rose-500 bg-rose-50/70 dark:bg-rose-950/30 border-rose-300' : 'bg-slate-50 dark:bg-slate-800/50 border-slate-200/80 dark:border-slate-700/60 hover:border-rose-300'}`}
+                                    >
+                                        <div className="text-[10px] uppercase font-bold text-slate-500 tracking-wider">School vs 360 Match Status</div>
+                                        <div className="text-xl font-black text-slate-800 dark:text-white mt-1">
+                                            <span className="text-emerald-600 dark:text-emerald-400">{trackingStats.totalMatchedVisits} Matched</span>
+                                            <span className="text-sm font-extrabold text-rose-600 dark:text-rose-400 ml-2">/ {trackingStats.discrepancyCount} Unmatched</span>
+                                        </div>
+                                        <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
+                                            360 Missing: <strong className="text-rose-600">{trackingStats.totalPortalOnlyVisits}</strong> · Report Pending: <strong className="text-amber-600">{trackingStats.total360OnlyVisits}</strong>
+                                        </div>
+                                    </button>
 
-                                                        {schools360.length === 0 ? (
-                                                            <div className="text-xs text-gray-400 dark:text-slate-500 italic py-6 text-center border border-dashed border-slate-200 dark:border-slate-800 rounded-xl bg-white dark:bg-slate-900/40">
-                                                                No school visits logged in the tracking app on this day.
-                                                            </div>
-                                                        ) : (
-                                                            <div className="space-y-3">
-                                                                {schools360.map((s360, idx) => {
-                                                                    const hasPortalReport = matchedVisits.some(mv => mv.tracking === s360);
-                                                                    const distObj = calculateAddressDistanceMeters(
-                                                                        s360.in_address, 
-                                                                        s360.out_address, 
-                                                                        s360.udise_code, 
-                                                                        udiseToPlusCodeMap, 
-                                                                        schoolsMap[String(s360.udise_code || '').trim()]
-                                                                    );
-                                                                    return (
-                                                                        <div key={idx} className={`p-4 rounded-xl border bg-white dark:bg-slate-900 shadow-sm relative transition hover:shadow-md ${
-                                                                            hasPortalReport 
-                                                                                ? 'border-emerald-250 dark:border-emerald-900/40' 
-                                                                                : 'border-amber-250 dark:border-amber-900/40'
-                                                                        }`}>
-                                                                            <div className="flex justify-between items-start gap-2">
-                                                                                <div>
-                                                                                    <div className="text-xs font-black text-slate-800 dark:text-slate-200">{s360.place_name || 'Unknown School'}</div>
-                                                                                    <div className="text-[10px] font-mono text-gray-400 mt-0.5 font-bold">UDISE: {s360.udise_code || 'N/A'}</div>
-                                                                                </div>
-                                                                                <span className={`text-[9px] font-black uppercase tracking-wider px-2 py-0.5 rounded-md ${
-                                                                                    hasPortalReport 
-                                                                                        ? 'bg-emerald-100 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 border border-emerald-200/50' 
-                                                                                        : 'bg-amber-100 dark:bg-amber-950/40 text-amber-700 dark:text-amber-400 border border-amber-200/30'
-                                                                                }`}>
-                                                                                    {hasPortalReport ? 'Verified ✅' : 'Report Pending ⚠️'}
-                                                                                </span>
-                                                                            </div>
+                                    <button
+                                        onClick={() => setAuditFilter(auditFilter === 'auto_out' ? 'all' : 'auto_out')}
+                                        className={`text-left p-3.5 rounded-xl border transition ${auditFilter === 'auto_out' ? 'ring-2 ring-orange-500 bg-orange-50/70 dark:bg-orange-950/30 border-orange-300' : 'bg-slate-50 dark:bg-slate-800/50 border-slate-200/80 dark:border-slate-700/60 hover:border-orange-300'}`}
+                                    >
+                                        <div className="text-[10px] uppercase font-bold text-slate-500 tracking-wider">Auto Visit-Out (In Only, No Out)</div>
+                                        <div className={`text-xl font-black mt-1 ${trackingStats.autoOutVisitsCount > 0 ? 'text-orange-600 dark:text-orange-400' : 'text-emerald-600'}`}>
+                                            {trackingStats.autoOutVisitsCount} Visits
+                                        </div>
+                                        <div className="text-[11px] text-slate-500 mt-0.5">
+                                            Across <strong>{trackingStats.autoOutSchoolsCount} Schools</strong> · <strong>{trackingStats.autoOutDaysCount} Days</strong>
+                                        </div>
+                                    </button>
 
-                                                                            {/* Times */}
-                                                                            <div className="text-xs font-bold text-slate-650 dark:text-slate-400 mt-3 flex items-center gap-2 flex-wrap">
-                                                                                <span className="bg-teal-50 dark:bg-teal-950/30 text-teal-700 dark:text-teal-400 px-2 py-0.5 rounded border border-teal-100/50 dark:border-teal-900/30">In: {formatTimeAMPM(s360.in_time)}</span>
-                                                                                <span className="bg-rose-50 dark:bg-rose-950/30 text-rose-700 dark:text-rose-400 px-2 py-0.5 rounded border border-rose-100/50 dark:border-rose-900/30">Out: {formatTimeAMPM(s360.out_time)}</span>
-                                                                                <span className="bg-indigo-50 dark:bg-indigo-950/30 text-indigo-700 dark:text-indigo-400 px-2 py-0.5 rounded border border-indigo-100/50 dark:border-indigo-900/30">Duration: {s360.duration.toFixed(1)} Hrs</span>
-                                                                                {distObj !== null && (() => {
-                                                                                    const distVal = distObj.distance;
-                                                                                    const prefixSymbol = distObj.isApprox ? '≈' : '';
-                                                                                    const label = distVal < 1000 
-                                                                                        ? `${prefixSymbol}${distVal.toFixed(0)}m` 
-                                                                                        : `${prefixSymbol}${(distVal/1000).toFixed(1)} km`;
-                                                                                    
-                                                                                    let colorClass = '';
-                                                                                    if (distVal < 100) {
-                                                                                        colorClass = 'bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-400 border-emerald-100/50 dark:border-emerald-900/30';
-                                                                                    } else if (distVal <= 500) {
-                                                                                        colorClass = 'bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-400 border-amber-100/50 dark:border-amber-900/30';
-                                                                                    } else {
-                                                                                        colorClass = 'bg-rose-50 dark:bg-rose-950/30 text-rose-700 dark:text-rose-400 border-rose-100/50 dark:border-rose-900/30 animate-pulse';
-                                                                                    }
-                                                                                    
-                                                                                    return (
-                                                                                        <span className={`px-2 py-0.5 rounded border font-black ${colorClass}`} title={distObj.tooltip}>
-                                                                                            📍 In/Out Dist: {label}
-                                                                                        </span>
-                                                                                    );
-                                                                                })()}
-                                                                            </div>
+                                    <button
+                                        onClick={() => setAuditFilter(auditFilter === 'over_1km' ? 'all' : 'over_1km')}
+                                        className={`text-left p-3.5 rounded-xl border transition ${auditFilter === 'over_1km' ? 'ring-2 ring-rose-500 bg-rose-50/70 dark:bg-rose-950/30 border-rose-300' : 'bg-slate-50 dark:bg-slate-800/50 border-slate-200/80 dark:border-slate-700/60 hover:border-rose-300'}`}
+                                    >
+                                        <div className="text-[10px] uppercase font-bold text-slate-500 tracking-wider">In/Out GPS Dist &gt; 1 KM</div>
+                                        <div className={`text-xl font-black mt-1 ${trackingStats.over1KmVisitsCount > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600'}`}>
+                                            {trackingStats.over1KmDaysCount} Days <span className="text-sm font-bold text-slate-500">({trackingStats.over1KmVisitsCount} Visits)</span>
+                                        </div>
+                                        <div className="text-[11px] text-slate-500 mt-0.5">Entry vs Exit GPS gap &gt; 1,000m</div>
+                                    </button>
+                                </div>
 
-                                                                            {/* Addresses */}
-                                                                            <div className="mt-3 text-[10px] text-gray-505 dark:text-slate-400 space-y-1 bg-slate-50 dark:bg-slate-950/40 p-2.5 rounded-lg border border-slate-100 dark:border-slate-800/40">
-                                                                                <div className="flex items-start gap-1">
-                                                                                    <strong className="text-slate-700 dark:text-slate-300 flex-shrink-0">GPS Entry:</strong>
-                                                                                    <span className="line-clamp-2">{s360.in_address || 'Address not captured'}</span>
-                                                                                </div>
-                                                                                {s360.out_address && (
-                                                                                    <div className="flex items-start gap-1">
-                                                                                        <strong className="text-slate-700 dark:text-slate-300 flex-shrink-0">GPS Exit:</strong>
-                                                                                        <span className="line-clamp-2">{s360.out_address}</span>
-                                                                                    </div>
-                                                                                )}
-                                                                                {s360.remarks && (
-                                                                                    <div className="text-slate-600 dark:text-slate-400 italic mt-1.5 border-t border-slate-200/50 dark:border-slate-800/50 pt-1.5">
-                                                                                        <strong>Remarks:</strong> {s360.remarks}
-                                                                                    </div>
-                                                                                )}
-                                                                            </div>
-                                                                        </div>
-                                                                    );
-                                                                })}
-                                                            </div>
-                                                        )}
-                                                    </div>
+                                {/* Row 2: Time, Submit Compliance & JHPMS vs EduStat Insights */}
+                                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                                    <button
+                                        onClick={() => setAuditFilter(auditFilter === 'below_4hr' ? 'all' : 'below_4hr')}
+                                        className={`text-left p-3.5 rounded-xl border transition ${auditFilter === 'below_4hr' ? 'ring-2 ring-amber-500 bg-amber-50/70 dark:bg-amber-950/30 border-amber-300' : 'bg-amber-50/40 dark:bg-amber-950/15 border-amber-200/80 dark:border-amber-900/40 hover:border-amber-400'}`}
+                                    >
+                                        <div className="text-[10px] uppercase font-bold text-amber-800 dark:text-amber-400 tracking-wider">Single Day School Time &lt; 4 Hrs (Visit 360)</div>
+                                        <div className="text-xl font-black text-amber-700 dark:text-amber-300 mt-1">
+                                            {trackingStats.below4HrDaysCount} Days
+                                        </div>
+                                        <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
+                                            {trackingStats.below4HrDates.length > 0
+                                                ? `e.g. ${trackingStats.below4HrDates.slice(0, 3).map(d => `${formatDate(d.date)} (${d.schoolHours}h)`).join(', ')}`
+                                                : 'All tracked 360 days ≥ 4.0 hrs in schools'}
+                                        </div>
+                                    </button>
 
-                                                    {/* Right Side: Visit Portal Verification Comparison */}
-                                                    <div className="space-y-4 pt-4 lg:pt-0 pl-0 lg:pl-4">
-                                                        <h4 className="text-[11px] uppercase tracking-wider font-extrabold text-indigo-800 dark:text-indigo-400 flex items-center gap-1.5 pb-2 border-b border-dashed border-slate-200 dark:border-slate-800 mb-3">
-                                                            <TrophyIcon className="w-3.5 h-3.5" /> Portal Visit Reports & Verification
-                                                        </h4>
+                                    <button
+                                        onClick={() => setAuditFilter(auditFilter === 'late_submit' ? 'all' : 'late_submit')}
+                                        className={`text-left p-3.5 rounded-xl border transition ${auditFilter === 'late_submit' ? 'ring-2 ring-rose-500 bg-rose-50 dark:bg-rose-950/30 border-rose-400' : 'bg-rose-50/40 dark:bg-rose-950/15 border-rose-200/80 dark:border-rose-900/40 hover:border-rose-400'}`}
+                                    >
+                                        <div className="flex items-center justify-between gap-2">
+                                            <span className="text-[10px] uppercase font-bold text-rose-800 dark:text-rose-400 tracking-wider">Submit Time vs Out Compliance</span>
+                                            {sAudit.compliantRatePct !== null && (
+                                                <span className={`text-[10px] font-black px-2 py-0.5 rounded-full ${sAudit.compliantRatePct >= 80 ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'}`}>
+                                                    {sAudit.compliantRatePct}% Timely
+                                                </span>
+                                            )}
+                                        </div>
+                                        <div className="text-xl font-black text-rose-700 dark:text-rose-400 mt-1">
+                                            {sAudit.lateGapVisitsCount || 0} Late Visits <span className="text-sm font-bold text-slate-600 dark:text-slate-400">({sAudit.lateGapDaysCount || 0} Days)</span>
+                                        </div>
+                                        <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
+                                            On-Site: <strong className="text-emerald-700">{sAudit.onSiteCount || 0}</strong> · Grace (≤+1h): <strong className="text-amber-700">{sAudit.graceCount || 0}</strong> · &gt;4PM w/o 360: <strong className="text-rose-700">{sAudit.lateWithout360Count || 0}</strong>
+                                        </div>
+                                    </button>
 
-                                                        {recsPortal.length === 0 ? (
-                                                            <div className="text-xs text-gray-400 dark:text-slate-500 italic py-6 text-center border border-dashed border-slate-200 dark:border-slate-800 rounded-xl bg-white dark:bg-slate-900/40">
-                                                                No portal reports submitted for this day.
-                                                            </div>
-                                                        ) : (
-                                                            <div className="space-y-3">
-                                                                {recsPortal.map((vp, idx) => {
-                                                                    const trackingRecord = schools360.find(s360 => String(s360.udise_code || '').trim() === String(vp.udise_code || '').trim());
-                                                                    const matchStatus = trackingRecord ? 'Verified' : 'Unverified';
-                                                                    
-                                                                    return (
-                                                                        <div key={idx} className={`p-4 rounded-xl border-2 bg-white dark:bg-slate-900 shadow-sm relative transition hover:shadow-md ${
-                                                                            matchStatus === 'Verified'
-                                                                                ? 'border-emerald-250 dark:border-emerald-900/40'
-                                                                                : 'border-rose-300 dark:border-rose-900/50 bg-rose-50/10 dark:bg-rose-950/5'
-                                                                        }`}>
-                                                                            <div className="flex justify-between items-start gap-2">
-                                                                                <div>
-                                                                                    <div className="text-xs font-black text-slate-850 dark:text-slate-200">{vp.school_name || vp.school || 'Unknown School'}</div>
-                                                                                    <div className="text-[10px] font-mono text-gray-400 mt-0.5 font-bold">UDISE: {vp.udise_code}</div>
-                                                                                </div>
-                                                                                <span className={`text-[9px] font-black uppercase tracking-wider px-2 py-0.5 rounded-md ${
-                                                                                    matchStatus === 'Verified'
-                                                                                        ? 'bg-emerald-100 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 border border-emerald-200/50'
-                                                                                        : 'bg-rose-100 dark:bg-rose-950/40 text-rose-700 dark:text-rose-450 border border-rose-200/40 animate-pulse'
-                                                                                }`}>
-                                                                                    {matchStatus === 'Verified' ? 'GPS Verified ✅' : 'Tracking Missing ⚠️'}
-                                                                                </span>
-                                                                            </div>
+                                    <button
+                                        onClick={() => setAuditFilter(auditFilter === 'jhpms_no_edu' ? 'all' : 'jhpms_no_edu')}
+                                        className={`text-left p-3.5 rounded-xl border transition ${auditFilter === 'jhpms_no_edu' ? 'ring-2 ring-indigo-500 bg-indigo-50 dark:bg-indigo-950/30 border-indigo-400' : 'bg-indigo-50/40 dark:bg-indigo-950/15 border-indigo-200/80 dark:border-indigo-900/40 hover:border-indigo-400'}`}
+                                    >
+                                        <div className="text-[10px] uppercase font-bold text-indigo-800 dark:text-indigo-400 tracking-wider">JHPMS Updated, EduStat Not Updated</div>
+                                        <div className="text-xl font-black text-indigo-700 dark:text-indigo-300 mt-1">
+                                            {trackingStats.jhpmsNoEdustatDaysCount} Days <span className="text-sm font-bold text-slate-500">({trackingStats.jhpmsNoEdustatSchoolDaysCount} School-Days)</span>
+                                        </div>
+                                        <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
+                                            Across <strong>{trackingStats.jhpmsNoEdustatSchoolsCount}</strong> assigned schools in active date range
+                                        </div>
+                                    </button>
+                                </div>
 
-                                                                            {/* Comparative verification warning */}
-                                                                            {matchStatus === 'Unverified' && (
-                                                                                <div className="mt-3 text-[10.5px] text-rose-700 dark:text-rose-450 bg-rose-50 dark:bg-rose-950/30 p-2.5 rounded-lg border border-rose-150 dark:border-rose-900/30 font-semibold leading-relaxed flex items-start gap-1">
-                                                                                    <span>⚠️</span>
-                                                                                    <span><strong>Discrepancy:</strong> This visit was reported on the portal, but no matching GPS tracking record was found in the 'Visit 360 App' logs.</span>
-                                                                                </div>
-                                                                            )}
-
-                                                                            {/* Details from portal */}
-                                                                            <div className="mt-3 text-xs text-slate-600 dark:text-slate-400 flex items-center gap-2 flex-wrap font-bold">
-                                                                                {vp.visit_type && (
-                                                                                    <span className="bg-indigo-50 dark:bg-indigo-950/30 text-indigo-700 dark:text-indigo-400 px-2 py-0.5 rounded border border-indigo-100/50 dark:border-indigo-900/30">Type: {vp.visit_type}</span>
-                                                                                )}
-                                                                                {vp.visit_time && (
-                                                                                    <span className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700">Logged Time: {vp.visit_time}</span>
-                                                                                )}
-                                                                            </div>
-
-                                                                        </div>
-                                                                    );
-                                                                })}
-                                                            </div>
-                                                        )}
-                                                    </div>
-                                                </div>
-                                            </div>
-                                        );
-                                    })
-                                )}
+                                {/* Quick Filter Pills */}
+                                <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                                    {filterTabs.map(ft => (
+                                        <button
+                                            key={ft.id}
+                                            onClick={() => setAuditFilter(ft.id)}
+                                            className={`px-2.5 py-1 rounded-full text-[11px] font-bold border transition flex items-center gap-1.5 ${
+                                                auditFilter === ft.id
+                                                    ? 'bg-teal-600 text-white border-teal-600 shadow-sm'
+                                                    : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-50'
+                                            }`}
+                                        >
+                                            <span>{ft.label}</span>
+                                            <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${auditFilter === ft.id ? 'bg-white/20 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'}`}>
+                                                {ft.count}
+                                            </span>
+                                        </button>
+                                    ))}
+                                </div>
                             </div>
+
+                            {/* Exception Summary Table View OR Paired Day Timeline View */}
+                            {auditViewMode === 'table' ? (
+                                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden shadow-sm">
+                                    <div className="px-4 py-3 bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                                        <span className="text-xs font-black uppercase tracking-wider text-slate-700 dark:text-slate-200">
+                                            Audit Exceptions Register ({visit360Audit.exceptionRows.length})
+                                        </span>
+                                    </div>
+                                    {visit360Audit.exceptionRows.length === 0 ? (
+                                        <div className="p-8 text-center text-xs text-slate-400">No mismatches, late submissions, auto-outs, or &gt;1 KM alerts detected.</div>
+                                    ) : (
+                                        <div className="overflow-x-auto max-h-[520px]">
+                                            <table className="w-full text-left border-collapse text-xs">
+                                                <thead className="bg-slate-100 dark:bg-slate-800 sticky top-0 text-[10px] uppercase text-slate-600 dark:text-slate-300">
+                                                    <tr>
+                                                        <th className="py-2.5 px-3">Date</th>
+                                                        <th className="py-2.5 px-3">School Name</th>
+                                                        <th className="py-2.5 px-3">UDISE</th>
+                                                        <th className="py-2.5 px-3">Exception Type</th>
+                                                        <th className="py-2.5 px-3">Audit Detail</th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                                                    {visit360Audit.exceptionRows.map((row, i) => (
+                                                        <tr key={i} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                                                            <td className="py-2 px-3 font-bold whitespace-nowrap text-slate-700 dark:text-slate-300">{formatDate(row.date)}</td>
+                                                            <td className="py-2 px-3 font-bold text-slate-800 dark:text-slate-200">{row.schoolName}</td>
+                                                            <td className="py-2 px-3 font-mono text-[11px] text-slate-500">{row.udise || '-'}</td>
+                                                            <td className="py-2 px-3 whitespace-nowrap">
+                                                                <span className="px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-rose-50 dark:bg-rose-950/30 text-rose-700 dark:text-rose-400 border border-rose-200 dark:border-rose-900">
+                                                                    {row.category}
+                                                                </span>
+                                                            </td>
+                                                            <td className="py-2 px-3 text-slate-600 dark:text-slate-400">{row.detail}</td>
+                                                        </tr>
+                                                    ))}
+                                                </tbody>
+                                            </table>
+                                        </div>
+                                    )}
+                                </div>
+                            ) : (
+                                <div className="space-y-4">
+                                    {filteredAuditDays.length === 0 ? (
+                                        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-10 text-center text-gray-400 dark:text-slate-500">
+                                            <ClockIcon className="w-10 h-10 mx-auto mb-2 opacity-35" />
+                                            <p className="text-sm font-bold">No days match the selected filter in this date range.</p>
+                                        </div>
+                                    ) : (
+                                        filteredAuditDays.map((day) => {
+                                            const isCollapsed = Boolean(collapsedAuditDays[day.date]);
+                                            const isEduExpanded = Boolean(expandedEduGapDays[day.date]);
+                                            return (
+                                                <div key={day.date} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden shadow-sm hover:shadow-md transition">
+                                                    {/* Unified Compact Day Header */}
+                                                    <div
+                                                        onClick={() => setCollapsedAuditDays(p => ({ ...p, [day.date]: !p[day.date] }))}
+                                                        className="cursor-pointer bg-slate-50 dark:bg-slate-800/60 px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap justify-between items-center gap-3 border-l-[5px] border-l-teal-600"
+                                                    >
+                                                        <div className="flex flex-wrap items-center gap-2">
+                                                            <CalendarIcon className="w-4 h-4 text-teal-600" />
+                                                            <span className="text-sm font-black text-slate-800 dark:text-white">{formatDate(day.date)}</span>
+                                                            <span className="text-[10px] bg-indigo-100/70 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 px-2 py-0.5 rounded-full font-bold uppercase">
+                                                                {new Date(day.date).toLocaleDateString('en-IN', { weekday: 'short' })}
+                                                            </span>
+                                                            {day.matchedRows.length > 0 && (
+                                                                <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-400">
+                                                                    {day.matchedRows.length} Matched ✅
+                                                                </span>
+                                                            )}
+                                                            {day.flags.hasMismatch && (
+                                                                <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 dark:bg-rose-950/40 dark:text-rose-400">
+                                                                    {day.portalOnlyRows.length + day.trackingOnlyRows.length} Mismatch
+                                                                </span>
+                                                            )}
+                                                            {day.flags.hasLateSubmit && (
+                                                                <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 border border-rose-200">
+                                                                    ⏱ Late Submit
+                                                                </span>
+                                                            )}
+                                                            {day.flags.hasAutoOut && (
+                                                                <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-orange-100 text-orange-700 border border-orange-200">
+                                                                    🚪 Auto Visit-Out
+                                                                </span>
+                                                            )}
+                                                            {day.flags.isBelow4HrDay && (
+                                                                <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300">
+                                                                    ⌛ &lt;4h in Schools ({day.totalSchoolHours360.toFixed(1)}h)
+                                                                </span>
+                                                            )}
+                                                        </div>
+
+                                                        <div className="flex items-center gap-2 text-xs font-bold text-slate-600 dark:text-slate-300">
+                                                            {day.dayInOut ? (
+                                                                <span className="bg-white dark:bg-slate-900 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700">
+                                                                    Shift: <strong className="text-teal-700 dark:text-teal-400">{formatTimeAMPM(day.dayInOut.in_time)} – {formatTimeAMPM(day.dayInOut.out_time)}</strong> ({Number(day.dayInOut.duration || 0).toFixed(1)}h) · Schools: <strong>{day.totalSchoolHours360.toFixed(1)}h</strong>
+                                                                </span>
+                                                            ) : (
+                                                                <span className="text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/30 px-2.5 py-1 rounded-lg border border-amber-200/70">
+                                                                    ⚠️ Shift Log Missing
+                                                                </span>
+                                                            )}
+                                                            <span className="text-[11px] text-slate-400 px-1">{isCollapsed ? '▼' : '▲'}</span>
+                                                        </div>
+                                                    </div>
+
+                                                    {!isCollapsed && (
+                                                        <div className="p-4 space-y-3 bg-white dark:bg-slate-900">
+                                                            {/* 1. Paired Matched Rows (360 GPS directly opposite Portal Submit) */}
+                                                            {day.matchedRows.map((m, idx) => (
+                                                                <div key={idx} className="rounded-xl border border-emerald-200 dark:border-emerald-900/40 bg-emerald-50/15 dark:bg-slate-950/20 overflow-hidden">
+                                                                    <div className="px-3.5 py-2 bg-emerald-50/60 dark:bg-emerald-950/25 border-b border-emerald-100 dark:border-emerald-900/30 flex flex-wrap items-center justify-between gap-2">
+                                                                        <div>
+                                                                            <span className="text-xs font-black text-slate-800 dark:text-slate-100">{m.tracking.place_name || m.portal.school_name || 'Unknown School'}</span>
+                                                                            <span className="text-[10px] font-mono text-slate-500 ml-2 font-bold">UDISE: {m.tracking.udise_code || m.portal.udise_code}</span>
+                                                                        </div>
+                                                                        <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300">
+                                                                            Matched &amp; GPS Verified ✅
+                                                                        </span>
+                                                                    </div>
+                                                                    <div className="p-3.5 grid grid-cols-1 lg:grid-cols-2 gap-4 lg:divide-x lg:divide-slate-200 lg:dark:divide-slate-800">
+                                                                        <div>
+                                                                            <div className="text-[10px] font-extrabold uppercase text-teal-700 dark:text-teal-400 mb-1.5">Visit 360 App GPS Log</div>
+                                                                            {renderTrackingCardBody(m.tracking, m.distObj, m.isAutoOut, m.isOver1Km)}
+                                                                        </div>
+                                                                        <div className="lg:pl-4 space-y-2">
+                                                                            <div className="text-[10px] font-extrabold uppercase text-indigo-700 dark:text-indigo-400 mb-1.5">Portal Visit Report &amp; Submit Audit</div>
+                                                                            <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold">
+                                                                                {m.portal.visit_type && (
+                                                                                    <span className="bg-indigo-50 dark:bg-indigo-950/30 text-indigo-700 dark:text-indigo-400 px-2 py-0.5 rounded-md border border-indigo-200/70">
+                                                                                        Type: {m.portal.visit_type}
+                                                                                    </span>
+                                                                                )}
+                                                                                {m.submitEval.submitLabel && (
+                                                                                    <span className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 px-2 py-0.5 rounded-md border border-slate-200 dark:border-slate-700">
+                                                                                        Submit Time: {m.submitEval.submitLabel}
+                                                                                    </span>
+                                                                                )}
+                                                                            </div>
+                                                                            {renderSubmitPill(m.submitEval)}
+                                                                        </div>
+                                                                    </div>
+                                                                </div>
+                                                            ))}
+
+                                                            {/* 2. Unmatched Exceptions (Only rendered if present) */}
+                                                            {(day.portalOnlyRows.length > 0 || day.trackingOnlyRows.length > 0) && (
+                                                                <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                                                                    {day.portalOnlyRows.map((pItem, idx) => (
+                                                                        <div key={`p-${idx}`} className="p-3.5 rounded-xl border-2 border-rose-200 dark:border-rose-900/50 bg-rose-50/20 dark:bg-rose-950/10 space-y-2">
+                                                                            <div className="flex items-start justify-between gap-2">
+                                                                                <div>
+                                                                                    <div className="text-xs font-black text-slate-800 dark:text-slate-100">{pItem.portal.school_name || pItem.portal.school || 'Unknown School'}</div>
+                                                                                    <div className="text-[10px] font-mono text-slate-500 font-bold">UDISE: {pItem.portal.udise_code}</div>
+                                                                                </div>
+                                                                                <span className="text-[9.5px] font-black uppercase px-2 py-0.5 rounded bg-rose-100 text-rose-700 border border-rose-200">
+                                                                                    Portal Only · 360 Missing ⚠️
+                                                                                </span>
+                                                                            </div>
+                                                                            <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold">
+                                                                                {pItem.portal.visit_type && (
+                                                                                    <span className="bg-indigo-50 text-indigo-700 px-2 py-0.5 rounded border border-indigo-200/70">Type: {pItem.portal.visit_type}</span>
+                                                                                )}
+                                                                                {pItem.submitEval.submitLabel && (
+                                                                                    <span className="bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 px-2 py-0.5 rounded border border-slate-200">Submit: {pItem.submitEval.submitLabel}</span>
+                                                                                )}
+                                                                            </div>
+                                                                            {renderSubmitPill(pItem.submitEval)}
+                                                                        </div>
+                                                                    ))}
+
+                                                                    {day.trackingOnlyRows.map((tItem, idx) => (
+                                                                        <div key={`t-${idx}`} className="p-3.5 rounded-xl border-2 border-amber-200 dark:border-amber-900/50 bg-amber-50/20 dark:bg-amber-950/10 space-y-2">
+                                                                            <div className="flex items-start justify-between gap-2">
+                                                                                <div>
+                                                                                    <div className="text-xs font-black text-slate-800 dark:text-slate-100">{tItem.tracking.place_name || 'Unknown School'}</div>
+                                                                                    <div className="text-[10px] font-mono text-slate-500 font-bold">UDISE: {tItem.tracking.udise_code || 'N/A'}</div>
+                                                                                </div>
+                                                                                <span className="text-[9.5px] font-black uppercase px-2 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300">
+                                                                                    360 Only · Report Pending ⚠️
+                                                                                </span>
+                                                                            </div>
+                                                                            {renderTrackingCardBody(tItem.tracking, tItem.distObj, tItem.isAutoOut, tItem.isOver1Km)}
+                                                                        </div>
+                                                                    ))}
+                                                                </div>
+                                                            )}
+
+                                                            {/* 3. Day JHPMS vs EduStat Sync Footer */}
+                                                            {(day.jhpmsUpdatedCount > 0 || day.edustatUpdatedCount > 0) && (
+                                                                <div className="pt-2 border-t border-dashed border-slate-200 dark:border-slate-800 text-[11px] flex flex-wrap items-center justify-between gap-2 text-slate-600 dark:text-slate-400">
+                                                                    <div className="flex flex-wrap items-center gap-3 font-semibold">
+                                                                        <span>Cluster Sync on {formatDate(day.date)}:</span>
+                                                                        <span className="text-teal-700 dark:text-teal-400">JHPMS Updated: <strong>{day.jhpmsUpdatedCount}</strong> schools</span>
+                                                                        <span className="text-indigo-700 dark:text-indigo-400">EduStat Synced: <strong>{day.edustatUpdatedCount}</strong> schools</span>
+                                                                        {day.jhpmsOnlyNoEdustatList.length > 0 && (
+                                                                            <button
+                                                                                onClick={() => setExpandedEduGapDays(p => ({ ...p, [day.date]: !p[day.date] }))}
+                                                                                className="text-rose-700 dark:text-rose-400 font-extrabold underline hover:no-underline"
+                                                                            >
+                                                                                JHPMS Yes / EduStat No: {day.jhpmsOnlyNoEdustatList.length} schools {isEduExpanded ? '▲' : '▼'}
+                                                                            </button>
+                                                                        )}
+                                                                    </div>
+                                                                    {isEduExpanded && day.jhpmsOnlyNoEdustatList.length > 0 && (
+                                                                        <div className="w-full bg-rose-50/60 dark:bg-rose-950/20 border border-rose-200/70 dark:border-rose-900/40 rounded-lg p-2 text-[10.5px] flex flex-wrap gap-1.5">
+                                                                            {day.jhpmsOnlyNoEdustatList.map((sc, sIdx) => (
+                                                                                <span key={sIdx} className="px-2 py-0.5 rounded bg-white dark:bg-slate-900 border border-rose-200 dark:border-rose-800 text-slate-700 dark:text-slate-300 font-semibold">
+                                                                                    {sc.schoolName} ({sc.udise})
+                                                                                </span>
+                                                                            ))}
+                                                                        </div>
+                                                                    )}
+                                                                </div>
+                                                            )}
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            );
+                                        })
+                                    )}
+                                </div>
+                            )}
                         </div>
-                    )}
+                        );
+                    })()}
 
                     {selectedAnalysisTab === 'outcomes' && (
                         <div className="space-y-6">
