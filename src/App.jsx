@@ -23,6 +23,7 @@ const DistrictPerformance = React.lazy(() => import('./components/DistrictPerfor
 const ReviewMeeting = React.lazy(() => import('./components/ReviewMeeting'));
 const EduStatApplication = React.lazy(() => import('./components/EduStatApplication'));
 const CriticalFlagsDashboard = React.lazy(() => import('./components/CriticalFlagsDashboard'));
+const EarlyWarningDashboard = React.lazy(() => import('./components/EarlyWarningDashboard'));
 const CcQualityAppraisal = React.lazy(() => import('./components/CcQualityAppraisal'));
 
 const prefetchTab = (tabId) => {
@@ -48,6 +49,7 @@ const prefetchTab = (tabId) => {
         case 'chatbot': import('./components/Chatbot'); break;
         case 'cc-analysis': import('./components/CcDefAnalysis'); break;
         case 'critical-flags': import('./components/CriticalFlagsDashboard'); break;
+        case 'early-warning': import('./components/EarlyWarningDashboard'); break;
         case 'cc-appraisal': import('./components/CcQualityAppraisal'); break;
         default: break;
     }
@@ -533,6 +535,7 @@ const App = () => {
                 title: 'Home',
                 icon: Icons.Home,
                 items: [
+                    { id: 'early-warning', label: 'Early-Warning Ops', icon: Icons.Alert },
                     { id: 'dashboard', label: 'Dashboard', icon: Icons.Dashboard },
                     { id: 'critical-flags', label: 'Critical Flags', icon: Icons.Alert }
                 ]
@@ -601,11 +604,15 @@ const App = () => {
                 // Check custom permissions mapping
                 if (userPermissions && userPermissions.menu) {
                     const perm = userPermissions.menu[item.id];
+                    if (item.id === 'early-warning' && perm === undefined) {
+                        const fallback = userPermissions.menu['critical-flags'] || userPermissions.menu['dashboard'];
+                        return fallback && (fallback.show || fallback.view);
+                    }
                     return perm && (perm.show || perm.view);
                 }
                 
                 // Baseline fallback options before permissions sync
-                return ['dashboard', 'critical-flags', 'cc-appraisal', 'performance', 'search', 'compliance', 'plan'].includes(item.id);
+                return ['early-warning', 'dashboard', 'critical-flags', 'cc-appraisal', 'performance', 'search', 'compliance', 'plan'].includes(item.id);
             });
             return { ...group, items: filteredItems };
         }).filter(group => group.items.length > 0);
@@ -2532,6 +2539,34 @@ const App = () => {
             );
         }
 
+        if (activeTab === 'early-warning') {
+            return (
+                <EarlyWarningDashboard
+                    schools={schools}
+                    visits={combinedVisits}
+                    jhpmsLab={combinedJhpmsLab}
+                    edustat={combinedEdustat}
+                    edustatMaster={edustatMaster}
+                    edustatApp={combinedEdustatApp}
+                    manpower={manpower}
+                    visit360={visit360}
+                    startDate={startDate}
+                    endDate={endDate}
+                    selZones={selZones}
+                    selProjects={selProjects}
+                    selDistricts={selDistricts}
+                    selBlocks={selBlocks}
+                    selCCs={selCCs}
+                    selSchools={selSchools}
+                    workingDays={workingDays}
+                    ccNameMapping={ccNameMapping}
+                    darkMode={darkMode}
+                    onNavigateToSchool={handleNavigateToSchool}
+                    onRegisterExport={setCustomExportHandler}
+                />
+            );
+        }
+
         if (activeTab === 'critical-flags') {
             return (
                 <CriticalFlagsDashboard
@@ -3248,7 +3283,7 @@ const App = () => {
                             <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 mb-1">
                                 <h2 className="text-lg font-bold text-gray-800 flex items-center gap-2">
                                     <span className="w-1 h-6 bg-teal-600 rounded-full"></span>
-                                    {activeTab === 'overall-analysis' ? 'Overall Analysis' : activeTab === 'review-meeting' ? 'Review Meeting' : activeTab === 'critical-flags' ? 'Critical Flags War Room' : activeTab === 'cc-appraisal' ? 'CC Visit Quality & Appraisal' : (activeTab.charAt(0).toUpperCase() + activeTab.slice(1))} View
+                                    {activeTab === 'early-warning' ? 'Early-Warning Operations Center' : activeTab === 'overall-analysis' ? 'Overall Analysis' : activeTab === 'review-meeting' ? 'Review Meeting' : activeTab === 'critical-flags' ? 'Critical Flags War Room' : activeTab === 'cc-appraisal' ? 'CC Visit Quality & Appraisal' : (activeTab.charAt(0).toUpperCase() + activeTab.slice(1))} View
                                 </h2>
                                 <div className="flex flex-wrap gap-2 w-full sm:w-auto">
                                     <button
@@ -3269,7 +3304,7 @@ const App = () => {
                                     {(!userPermissions || userPermissions.menu?.[activeTab === 'overall-analysis' ? 'excel-export-analysis' : `excel-export-${activeTab}`]?.show !== false) && (
                                         <button
                                             onClick={() => {
-                                                if ((activeTab === 'team-performance' || activeTab === 'school-performance' || activeTab === 'zone-performance' || activeTab === 'district-performance' || activeTab === 'critical-flags' || activeTab === 'cc-appraisal') && customExportHandler) {
+                                                if ((activeTab === 'early-warning' || activeTab === 'team-performance' || activeTab === 'school-performance' || activeTab === 'zone-performance' || activeTab === 'district-performance' || activeTab === 'critical-flags' || activeTab === 'cc-appraisal') && customExportHandler) {
                                                     customExportHandler();
                                                 } else {
                                                     exportToExcel(processedData.schools, `Visit_Portal_Export_${activeTab}`);
@@ -3408,7 +3443,7 @@ const App = () => {
                                         />
                                     </div>
                                 </div>
-                                {(activeTab === 'team-performance' || activeTab === 'school-performance' || activeTab === 'overall-analysis' || activeTab === 'zone-performance' || activeTab === 'district-performance' || activeTab === 'review-meeting' || activeTab === 'critical-flags') && (
+                                {(activeTab === 'early-warning' || activeTab === 'team-performance' || activeTab === 'school-performance' || activeTab === 'overall-analysis' || activeTab === 'zone-performance' || activeTab === 'district-performance' || activeTab === 'review-meeting' || activeTab === 'critical-flags') && (
                                     <div className="w-full sm:w-auto flex flex-col text-left bg-transparent p-0 rounded-lg border border-transparent">
                                         <span className="portal-label text-[10px] mb-0.5 ml-1 flex items-center gap-1 text-teal-800 font-bold whitespace-nowrap">
                                             Working Days
