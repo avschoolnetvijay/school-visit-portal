@@ -1637,7 +1637,10 @@ export default function CcDefAnalysis({ schools = [], visits = [], jhpmsLab = []
         if (auditFilter === 'over_1km') return list.filter(d => d.flags.hasOver1Km);
         if (auditFilter === 'auto_out') return list.filter(d => d.flags.hasAutoOut);
         if (auditFilter === 'below_4hr') return list.filter(d => d.flags.isBelow4HrDay);
+        if (auditFilter === 'below_4hr_working') return list.filter(d => d.flags.isBelow4HrWorkingDay);
         if (auditFilter === 'late_first_in') return list.filter(d => d.flags.isLateFirstIn);
+        if (auditFilter === 'no_visit_after_1pm') return list.filter(d => d.flags.isNoVisitAfter1Pm);
+        if (auditFilter === 'other_visits') return list.filter(d => d.flags.hasOtherVisits);
         if (auditFilter === 'jhpms_no_edu') return list.filter(d => d.flags.hasJhpmsEduGap);
         return list;
     }, [visit360Audit, auditFilter]);
@@ -2896,8 +2899,11 @@ export default function CcDefAnalysis({ schools = [], visits = [], jhpmsLab = []
                             { id: 'late_submit', label: 'Late / After-4PM Submit', count: visit360Audit.dayAudits.filter(d => d.flags.hasLateSubmit).length },
                             { id: 'auto_out', label: 'Auto Visit-Out', count: visit360Audit.dayAudits.filter(d => d.flags.hasAutoOut).length },
                             { id: 'over_1km', label: 'In/Out > 1 KM', count: visit360Audit.dayAudits.filter(d => d.flags.hasOver1Km).length },
-                            { id: 'below_4hr', label: '< 4 Hrs in Schools', count: visit360Audit.dayAudits.filter(d => d.flags.isBelow4HrDay).length },
+                            { id: 'below_4hr', label: '< 4 Hrs Schools', count: visit360Audit.dayAudits.filter(d => d.flags.isBelow4HrDay).length },
+                            { id: 'below_4hr_working', label: '< 4 Hrs Working (Sch+Other)', count: visit360Audit.dayAudits.filter(d => d.flags.isBelow4HrWorkingDay).length },
                             { id: 'late_first_in', label: '1st In > 9:30 AM', count: visit360Audit.dayAudits.filter(d => d.flags.isLateFirstIn).length },
+                            { id: 'no_visit_after_1pm', label: 'No Visit > 1:00 PM', count: visit360Audit.dayAudits.filter(d => d.flags.isNoVisitAfter1Pm).length },
+                            { id: 'other_visits', label: 'Other / Office Visits', count: visit360Audit.dayAudits.filter(d => d.flags.hasOtherVisits).length },
                             { id: 'jhpms_no_edu', label: 'JHPMS Yes / EduStat No', count: visit360Audit.dayAudits.filter(d => d.flags.hasJhpmsEduGap).length },
                         ];
 
@@ -3068,20 +3074,35 @@ export default function CcDefAnalysis({ schools = [], visits = [], jhpmsLab = []
                                     </button>
                                 </div>
 
-                                {/* Row 2: Time, 1st School Check-In, Submit Compliance & JHPMS vs EduStat Insights */}
+                                {/* Row 2: Field Timing Discipline (<4h School, <4h Working, >9:30 AM, No Visit >1 PM) */}
                                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
                                     <button
                                         onClick={() => setAuditFilter(auditFilter === 'below_4hr' ? 'all' : 'below_4hr')}
                                         className={`text-left p-3.5 rounded-xl border transition ${auditFilter === 'below_4hr' ? 'ring-2 ring-amber-500 bg-amber-50/70 dark:bg-amber-950/30 border-amber-300' : 'bg-amber-50/40 dark:bg-amber-950/15 border-amber-200/80 dark:border-amber-900/40 hover:border-amber-400'}`}
                                     >
-                                        <div className="text-[10px] uppercase font-bold text-amber-800 dark:text-amber-400 tracking-wider">Single Day School Time &lt; 4 Hrs (Visit 360)</div>
+                                        <div className="text-[10px] uppercase font-bold text-amber-800 dark:text-amber-400 tracking-wider">Single Day School Time &lt; 4 Hrs</div>
                                         <div className="text-xl font-black text-amber-700 dark:text-amber-300 mt-1">
                                             {trackingStats.below4HrDaysCount} Days
                                         </div>
                                         <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
                                             {trackingStats.below4HrDates.length > 0
                                                 ? `e.g. ${trackingStats.below4HrDates.slice(0, 2).map(d => `${formatDate(d.date)} (${d.schoolHours}h)`).join(', ')}`
-                                                : 'All tracked 360 days ≥ 4.0 hrs in schools'}
+                                                : 'All tracked days ≥ 4.0 hrs in schools'}
+                                        </div>
+                                    </button>
+
+                                    <button
+                                        onClick={() => setAuditFilter(auditFilter === 'below_4hr_working' ? 'all' : 'below_4hr_working')}
+                                        className={`text-left p-3.5 rounded-xl border transition ${auditFilter === 'below_4hr_working' ? 'ring-2 ring-cyan-500 bg-cyan-50/70 dark:bg-cyan-950/30 border-cyan-300' : 'bg-cyan-50/40 dark:bg-cyan-950/15 border-cyan-200/80 dark:border-cyan-900/40 hover:border-cyan-400'}`}
+                                    >
+                                        <div className="text-[10px] uppercase font-bold text-cyan-800 dark:text-cyan-400 tracking-wider">Working Time &lt; 4 Hrs (Sch + Other/Office)</div>
+                                        <div className="text-xl font-black text-cyan-700 dark:text-cyan-300 mt-1">
+                                            {trackingStats.below4HrWorkingDaysCount || 0} Days
+                                        </div>
+                                        <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
+                                            {trackingStats.below4HrWorkingDates?.length > 0
+                                                ? `e.g. ${trackingStats.below4HrWorkingDates.slice(0, 2).map(d => `${formatDate(d.date)} (${d.workingHours}h)`).join(', ')}`
+                                                : 'School + Other/Office ≥ 4.0 hrs all days'}
                                         </div>
                                     </button>
 
@@ -3107,6 +3128,24 @@ export default function CcDefAnalysis({ schools = [], visits = [], jhpmsLab = []
                                         </div>
                                     </button>
 
+                                    <button
+                                        onClick={() => setAuditFilter(auditFilter === 'no_visit_after_1pm' ? 'all' : 'no_visit_after_1pm')}
+                                        className={`text-left p-3.5 rounded-xl border transition ${auditFilter === 'no_visit_after_1pm' ? 'ring-2 ring-purple-500 bg-purple-50 dark:bg-purple-950/30 border-purple-400' : 'bg-purple-50/40 dark:bg-purple-950/15 border-purple-200/80 dark:border-purple-900/40 hover:border-purple-400'}`}
+                                    >
+                                        <div className="text-[10px] uppercase font-bold text-purple-800 dark:text-purple-400 tracking-wider">No Visit After 1:00 PM (Early Stop)</div>
+                                        <div className={`text-xl font-black mt-1 ${(trackingStats.noVisitAfter1PmDaysCount || 0) > 0 ? 'text-purple-700 dark:text-purple-300' : 'text-emerald-600'}`}>
+                                            {trackingStats.noVisitAfter1PmDaysCount || 0} <span className="text-sm font-bold text-slate-500">/ {trackingStats.totalTracked360Days || 0} Days</span>
+                                        </div>
+                                        <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
+                                            {trackingStats.noVisitAfter1PmDates?.length > 0
+                                                ? `e.g. ${trackingStats.noVisitAfter1PmDates.slice(0, 2).map(d => `${formatDate(d.date)} (${d.lastTimeLabel})`).join(', ')}`
+                                                : 'Active school/location updates after 1:00 PM on all days'}
+                                        </div>
+                                    </button>
+                                </div>
+
+                                {/* Row 3: Submit Compliance & JHPMS vs EduStat Insights */}
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                                     <button
                                         onClick={() => setAuditFilter(auditFilter === 'late_submit' ? 'all' : 'late_submit')}
                                         className={`text-left p-3.5 rounded-xl border transition ${auditFilter === 'late_submit' ? 'ring-2 ring-rose-500 bg-rose-50 dark:bg-rose-950/30 border-rose-400' : 'bg-rose-50/40 dark:bg-rose-950/15 border-rose-200/80 dark:border-rose-900/40 hover:border-rose-400'}`}
@@ -3261,12 +3300,28 @@ export default function CcDefAnalysis({ schools = [], visits = [], jhpmsLab = []
                                                                     🕘 1st In: {day.firstSchoolInLabel} {day.flags.isLateFirstIn ? '(>9:30)' : '✓'}
                                                                 </span>
                                                             )}
+                                                            {day.flags.isNoVisitAfter1Pm && (
+                                                                <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-purple-100 text-purple-800 border border-purple-300">
+                                                                    🕐 No Visit &gt;1 PM ({day.lastLocationTimeLabel || '0 Visits'})
+                                                                </span>
+                                                            )}
+                                                            {day.otherLocationRows?.length > 0 && (
+                                                                <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-sky-100 text-sky-800 border border-sky-300">
+                                                                    🏢 {day.otherLocationRows.length} Other/Office ({day.totalOtherHours360.toFixed(1)}h)
+                                                                </span>
+                                                            )}
+                                                            {day.flags.isBelow4HrWorkingDay && day.totalOtherHours360 > 0 && (
+                                                                <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-cyan-100 text-cyan-800 border border-cyan-300">
+                                                                    💼 Working &lt;4h ({day.totalWorkingHours360.toFixed(1)}h)
+                                                                </span>
+                                                            )}
                                                         </div>
 
                                                         <div className="flex items-center gap-2 text-xs font-bold text-slate-600 dark:text-slate-300">
                                                             {day.dayInOut ? (
                                                                 <span className="bg-white dark:bg-slate-900 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700">
                                                                     Shift: <strong className="text-teal-700 dark:text-teal-400">{formatTimeAMPM(day.dayInOut.in_time)} – {formatTimeAMPM(day.dayInOut.out_time)}</strong> ({Number(day.dayInOut.duration || 0).toFixed(1)}h) · Schools: <strong>{day.totalSchoolHours360.toFixed(1)}h</strong>
+                                                                    {day.totalOtherHours360 > 0 && <> · Work (Sch+Oth): <strong className="text-cyan-700 dark:text-cyan-400">{day.totalWorkingHours360.toFixed(1)}h</strong></>}
                                                                 </span>
                                                             ) : (
                                                                 <span className="text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/30 px-2.5 py-1 rounded-lg border border-amber-200/70">
@@ -3356,6 +3411,32 @@ export default function CcDefAnalysis({ schools = [], visits = [], jhpmsLab = []
                                                                             {renderTrackingCardBody(tItem.tracking, tItem.distObj, tItem.isAutoOut, tItem.isOver1Km)}
                                                                         </div>
                                                                     ))}
+                                                                </div>
+                                                            )}
+
+                                                            {/* 2B. Other / Office Visits (DEO, BEEO, Non-School Locations) */}
+                                                            {day.otherLocationRows?.length > 0 && (
+                                                                <div className="rounded-xl border border-sky-200 dark:border-sky-900/50 bg-sky-50/30 dark:bg-sky-950/15 p-3 space-y-2">
+                                                                    <div className="text-[10.5px] font-black uppercase tracking-wider text-sky-800 dark:text-sky-300 flex items-center justify-between">
+                                                                        <span>🏢 Other / Office Visits ({day.otherLocationRows.length}) — DEO / BEEO / Field</span>
+                                                                        <span>Total: {day.totalOtherHours360.toFixed(1)} Hrs</span>
+                                                                    </div>
+                                                                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5">
+                                                                        {day.otherLocationRows.map((oItem, idx) => (
+                                                                            <div key={`oth-${idx}`} className="p-3 rounded-xl border border-sky-200 dark:border-sky-800/50 bg-white dark:bg-slate-900 space-y-2 shadow-sm">
+                                                                                <div className="flex items-start justify-between gap-2">
+                                                                                    <div>
+                                                                                        <div className="text-xs font-black text-slate-800 dark:text-slate-100">{oItem.tracking.place_name || 'Other Location / Office'}</div>
+                                                                                        {oItem.tracking.udise_code && <div className="text-[10px] font-mono text-slate-500 font-bold">Ref/Code: {oItem.tracking.udise_code}</div>}
+                                                                                    </div>
+                                                                                    <span className="text-[9.5px] font-black uppercase px-2 py-0.5 rounded bg-sky-100 dark:bg-sky-900/40 text-sky-800 dark:text-sky-300 border border-sky-200 dark:border-sky-800">
+                                                                                        {oItem.tracking.visit_type || 'Other / Office'}
+                                                                                    </span>
+                                                                                </div>
+                                                                                {renderTrackingCardBody(oItem.tracking, oItem.distObj, oItem.isAutoOut, oItem.isOver1Km)}
+                                                                            </div>
+                                                                        ))}
+                                                                    </div>
                                                                 </div>
                                                             )}
 

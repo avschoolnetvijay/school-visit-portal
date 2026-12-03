@@ -2,6 +2,7 @@ import { parseDateRobust } from './utils.js';
 
 const SCHOOL_CLOSE_MIN = 16 * 60;       // 4:00 PM cutoff (after school 3:00 PM dismissal)
 const FIRST_SCHOOL_CUTOFF_MIN = 9 * 60 + 30; // 9:30 AM cutoff for 1st school check-in
+const AFTERNOON_CUTOFF_MIN = 13 * 60;   // 1:00 PM cutoff (no visit/location update after 1 PM)
 const GRACE_MINUTES = 60;               // +1 Hr grace window after Visit 360 Out Time
 const LOW_FIELD_HOURS = 4.0;            // < 4.0 hrs spent in schools on a single day
 const HIGH_DIST_METERS = 1000;          // > 1 KM In/Out GPS mismatch threshold
@@ -328,10 +329,17 @@ export const computeVisit360FullAudit = ({
     const below4HrDates = [];
     let below4HrDaysCount = 0;
 
+    const below4HrWorkingDates = [];
+    let below4HrWorkingDaysCount = 0;
+
     let totalSchoolDays360 = 0;
     let lateFirstInDaysCount = 0;
     let onTimeFirstInDaysCount = 0;
     const lateFirstInDates = [];
+
+    let totalTracked360Days = 0;
+    let noVisitAfter1PmDaysCount = 0;
+    const noVisitAfter1PmDates = [];
 
     let totalWithSubmitTime = 0;
     let onSiteCount = 0;
@@ -386,7 +394,9 @@ export const computeVisit360FullAudit = ({
         });
 
         const dayInOut = recs360.find((r) => String(r.visit_type).toLowerCase().includes('day')) || null;
-        const schools360 = recs360.filter((r) => String(r.visit_type).toLowerCase().includes('school'));
+        const nonDayRecs360 = recs360.filter((r) => !String(r.visit_type || '').toLowerCase().includes('day'));
+        const schools360 = nonDayRecs360.filter((r) => String(r.visit_type || '').toLowerCase().includes('school'));
+        const otherRecs360 = nonDayRecs360.filter((r) => !String(r.visit_type || '').toLowerCase().includes('school'));
 
         if (dayInOut) {
             activeDaysCount++;
@@ -394,15 +404,27 @@ export const computeVisit360FullAudit = ({
         }
 
         const totalSchoolHours360 = schools360.reduce((sum, s) => sum + (parseFloat(s.duration) || 0), 0);
+        const totalOtherHours360 = otherRecs360.reduce((sum, o) => sum + (parseFloat(o.duration) || 0), 0);
+        const totalWorkingHours360 = totalSchoolHours360 + totalOtherHours360;
         schoolVisitsCount360 += schools360.length;
         schoolVisitsDuration360 += totalSchoolHours360;
 
-        // Low Field Time (< 4 Hrs spent in schools in a single day in Visit 360)
+        // Low Field Time (< 4 Hrs spent in schools ONLY vs Working Time = School + Other + Office)
         const has360Activity = recs360.length > 0;
         const isBelow4HrDay = has360Activity && totalSchoolHours360 < LOW_FIELD_HOURS;
         if (isBelow4HrDay) {
             below4HrDaysCount++;
             below4HrDates.push({ date, schoolHours: Number(totalSchoolHours360.toFixed(1)), shiftHours: dayInOut ? Number((parseFloat(dayInOut.duration) || 0).toFixed(1)) : 0 });
+        }
+        const isBelow4HrWorkingDay = has360Activity && totalWorkingHours360 < LOW_FIELD_HOURS;
+        if (isBelow4HrWorkingDay) {
+            below4HrWorkingDaysCount++;
+            below4HrWorkingDates.push({
+                date,
+                workingHours: Number(totalWorkingHours360.toFixed(1)),
+                schoolHours: Number(totalSchoolHours360.toFixed(1)),
+                otherHours: Number(totalOtherHours360.toFixed(1)),
+            });
         }
 
         // 1st School Check-In Time (> 9:30 AM cutoff across days with Visit 360 school punches)
@@ -433,6 +455,43 @@ export const computeVisit360FullAudit = ({
             } else {
                 onTimeFirstInDaysCount++;
             }
+        }
+
+        // No Visit / Location Update After 1:00 PM (last school/other Out/In <= 1:00 PM or 0 non-day visits on shift day)
+        let lastLocationMin = null;
+        let lastLocationRec = null;
+        nonDayRecs360.forEach((rec) => {
+            const outM = parseClockMinutes(rec.out_time);
+            const inM = parseClockMinutes(rec.in_time);
+            const endM = outM !== null && inM !== null ? Math.max(outM, inM) : (outM !== null ? outM : inM);
+            if (endM !== null && (lastLocationMin === null || endM > lastLocationMin)) {
+                lastLocationMin = endM;
+                lastLocationRec = rec;
+            }
+        });
+        const lastLocationTimeLabel = lastLocationMin !== null ? formatMinutesAMPM(lastLocationMin) : null;
+        const isNoVisitAfter1Pm = has360Activity && (
+            nonDayRecs360.length === 0 || (lastLocationMin !== null && lastLocationMin <= AFTERNOON_CUTOFF_MIN)
+        );
+        if (has360Activity) totalTracked360Days++;
+        if (isNoVisitAfter1Pm) {
+            noVisitAfter1PmDaysCount++;
+            const lastSchoolName = lastLocationRec?.place_name || schoolsMap[String(lastLocationRec?.udise_code || '').trim()]?.school_name || 'No School Visit';
+            const detailLabel = nonDayRecs360.length === 0
+                ? 'Shift logged with 0 school/location visits'
+                : `Last school/location activity ended at ${lastLocationTimeLabel} (≤ 1:00 PM)`;
+            noVisitAfter1PmDates.push({
+                date,
+                lastTimeLabel: lastLocationTimeLabel || '0 Visits',
+                schoolName: lastSchoolName,
+            });
+            exceptionRows.push({
+                date,
+                schoolName: lastSchoolName,
+                udise: String(lastLocationRec?.udise_code || '').trim() || '—',
+                category: 'No Visit After 1:00 PM',
+                detail: detailLabel,
+            });
         }
 
         const matchedRows = [];
@@ -567,6 +626,16 @@ export const computeVisit360FullAudit = ({
             }
         });
 
+        const otherLocationRows = otherRecs360.map((oRec) => {
+            const uo = String(oRec.udise_code || '').trim();
+            const distObj = calculateAddressDistanceMeters
+                ? calculateAddressDistanceMeters(oRec.in_address, oRec.out_address, oRec.udise_code, udiseToPlusCodeMap, schoolsMap[uo])
+                : null;
+            const isAutoOut = isAutoVisitOutRecord(oRec);
+            const isOver1Km = Boolean(distObj && distObj.distance > HIGH_DIST_METERS);
+            return { tracking: oRec, distObj, isAutoOut, isOver1Km };
+        });
+
         const hasMismatch = portalOnlyRows.length > 0 || trackingOnlyRows.length > 0;
         const hasJhpmsEduGap = jhpmsOnlyNoEdustatList.length > 0;
 
@@ -574,13 +643,19 @@ export const computeVisit360FullAudit = ({
             date,
             dayInOut,
             totalSchoolHours360,
+            totalOtherHours360,
+            totalWorkingHours360,
             isBelow4HrDay,
+            isBelow4HrWorkingDay,
             firstSchoolInMin,
             firstSchoolInLabel,
             isLateFirstIn,
+            lastLocationTimeLabel,
+            isNoVisitAfter1Pm,
             matchedRows,
             portalOnlyRows,
             trackingOnlyRows,
+            otherLocationRows,
             jhpmsUpdatedCount: dayJhpSet.size,
             edustatUpdatedCount,
             jhpmsOnlyNoEdustatList,
@@ -590,7 +665,10 @@ export const computeVisit360FullAudit = ({
                 hasOver1Km: dayOver1Km,
                 hasAutoOut: dayAutoOut,
                 isBelow4HrDay,
+                isBelow4HrWorkingDay,
                 isLateFirstIn,
+                isNoVisitAfter1Pm,
+                hasOtherVisits: otherLocationRows.length > 0,
                 hasJhpmsEduGap,
             },
         };
@@ -620,11 +698,16 @@ export const computeVisit360FullAudit = ({
             over1KmDaysCount: over1KmDays.size,
             below4HrDaysCount,
             below4HrDates,
+            below4HrWorkingDaysCount,
+            below4HrWorkingDates,
             totalSchoolDays360,
             lateFirstInDaysCount,
             onTimeFirstInDaysCount,
             firstInOnTimePct,
             lateFirstInDates,
+            totalTracked360Days,
+            noVisitAfter1PmDaysCount,
+            noVisitAfter1PmDates,
             submitAudit: {
                 totalWithSubmitTime,
                 onSiteCount,
