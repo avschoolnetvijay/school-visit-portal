@@ -1637,6 +1637,7 @@ export default function CcDefAnalysis({ schools = [], visits = [], jhpmsLab = []
         if (auditFilter === 'over_1km') return list.filter(d => d.flags.hasOver1Km);
         if (auditFilter === 'auto_out') return list.filter(d => d.flags.hasAutoOut);
         if (auditFilter === 'below_4hr') return list.filter(d => d.flags.isBelow4HrDay);
+        if (auditFilter === 'late_first_in') return list.filter(d => d.flags.isLateFirstIn);
         if (auditFilter === 'jhpms_no_edu') return list.filter(d => d.flags.hasJhpmsEduGap);
         return list;
     }, [visit360Audit, auditFilter]);
@@ -2896,6 +2897,7 @@ export default function CcDefAnalysis({ schools = [], visits = [], jhpmsLab = []
                             { id: 'auto_out', label: 'Auto Visit-Out', count: visit360Audit.dayAudits.filter(d => d.flags.hasAutoOut).length },
                             { id: 'over_1km', label: 'In/Out > 1 KM', count: visit360Audit.dayAudits.filter(d => d.flags.hasOver1Km).length },
                             { id: 'below_4hr', label: '< 4 Hrs in Schools', count: visit360Audit.dayAudits.filter(d => d.flags.isBelow4HrDay).length },
+                            { id: 'late_first_in', label: '1st In > 9:30 AM', count: visit360Audit.dayAudits.filter(d => d.flags.isLateFirstIn).length },
                             { id: 'jhpms_no_edu', label: 'JHPMS Yes / EduStat No', count: visit360Audit.dayAudits.filter(d => d.flags.hasJhpmsEduGap).length },
                         ];
 
@@ -3066,8 +3068,8 @@ export default function CcDefAnalysis({ schools = [], visits = [], jhpmsLab = []
                                     </button>
                                 </div>
 
-                                {/* Row 2: Time, Submit Compliance & JHPMS vs EduStat Insights */}
-                                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                                {/* Row 2: Time, 1st School Check-In, Submit Compliance & JHPMS vs EduStat Insights */}
+                                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
                                     <button
                                         onClick={() => setAuditFilter(auditFilter === 'below_4hr' ? 'all' : 'below_4hr')}
                                         className={`text-left p-3.5 rounded-xl border transition ${auditFilter === 'below_4hr' ? 'ring-2 ring-amber-500 bg-amber-50/70 dark:bg-amber-950/30 border-amber-300' : 'bg-amber-50/40 dark:bg-amber-950/15 border-amber-200/80 dark:border-amber-900/40 hover:border-amber-400'}`}
@@ -3078,8 +3080,30 @@ export default function CcDefAnalysis({ schools = [], visits = [], jhpmsLab = []
                                         </div>
                                         <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
                                             {trackingStats.below4HrDates.length > 0
-                                                ? `e.g. ${trackingStats.below4HrDates.slice(0, 3).map(d => `${formatDate(d.date)} (${d.schoolHours}h)`).join(', ')}`
+                                                ? `e.g. ${trackingStats.below4HrDates.slice(0, 2).map(d => `${formatDate(d.date)} (${d.schoolHours}h)`).join(', ')}`
                                                 : 'All tracked 360 days ≥ 4.0 hrs in schools'}
+                                        </div>
+                                    </button>
+
+                                    <button
+                                        onClick={() => setAuditFilter(auditFilter === 'late_first_in' ? 'all' : 'late_first_in')}
+                                        className={`text-left p-3.5 rounded-xl border transition ${auditFilter === 'late_first_in' ? 'ring-2 ring-orange-500 bg-orange-50 dark:bg-orange-950/30 border-orange-400' : 'bg-orange-50/40 dark:bg-orange-950/15 border-orange-200/80 dark:border-orange-900/40 hover:border-orange-400'}`}
+                                    >
+                                        <div className="flex items-center justify-between gap-2">
+                                            <span className="text-[10px] uppercase font-bold text-orange-800 dark:text-orange-400 tracking-wider">1st School In &gt; 9:30 AM</span>
+                                            {trackingStats.firstInOnTimePct !== null && (
+                                                <span className={`text-[10px] font-black px-2 py-0.5 rounded-full ${trackingStats.firstInOnTimePct >= 80 ? 'bg-emerald-100 text-emerald-700' : 'bg-orange-100 text-orange-800'}`}>
+                                                    {trackingStats.firstInOnTimePct}% ≤ 9:30
+                                                </span>
+                                            )}
+                                        </div>
+                                        <div className={`text-xl font-black mt-1 ${(trackingStats.lateFirstInDaysCount || 0) > 0 ? 'text-orange-700 dark:text-orange-300' : 'text-emerald-600'}`}>
+                                            {trackingStats.lateFirstInDaysCount || 0} <span className="text-sm font-bold text-slate-500">/ {trackingStats.totalSchoolDays360 || 0} Days</span>
+                                        </div>
+                                        <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
+                                            {trackingStats.lateFirstInDates?.length > 0
+                                                ? `e.g. ${trackingStats.lateFirstInDates.slice(0, 2).map(d => `${formatDate(d.date)} (${d.timeLabel})`).join(', ')}`
+                                                : `On-Time ≤9:30 AM: ${trackingStats.onTimeFirstInDaysCount || 0} days`}
                                         </div>
                                     </button>
 
@@ -3226,6 +3250,15 @@ export default function CcDefAnalysis({ schools = [], visits = [], jhpmsLab = []
                                                             {day.flags.isBelow4HrDay && (
                                                                 <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300">
                                                                     ⌛ &lt;4h in Schools ({day.totalSchoolHours360.toFixed(1)}h)
+                                                                </span>
+                                                            )}
+                                                            {day.firstSchoolInLabel && (
+                                                                <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full border ${
+                                                                    day.flags.isLateFirstIn
+                                                                        ? 'bg-orange-100 text-orange-800 border-orange-300'
+                                                                        : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                                                }`}>
+                                                                    🕘 1st In: {day.firstSchoolInLabel} {day.flags.isLateFirstIn ? '(>9:30)' : '✓'}
                                                                 </span>
                                                             )}
                                                         </div>

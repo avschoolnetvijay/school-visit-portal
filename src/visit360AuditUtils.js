@@ -1,9 +1,10 @@
 import { parseDateRobust } from './utils.js';
 
-const SCHOOL_CLOSE_MIN = 16 * 60; // 4:00 PM cutoff (after school 3:00 PM dismissal)
-const GRACE_MINUTES = 60;         // +1 Hr grace window after Visit 360 Out Time
-const LOW_FIELD_HOURS = 4.0;      // < 4.0 hrs spent in schools on a single day
-const HIGH_DIST_METERS = 1000;    // > 1 KM In/Out GPS mismatch threshold
+const SCHOOL_CLOSE_MIN = 16 * 60;       // 4:00 PM cutoff (after school 3:00 PM dismissal)
+const FIRST_SCHOOL_CUTOFF_MIN = 9 * 60 + 30; // 9:30 AM cutoff for 1st school check-in
+const GRACE_MINUTES = 60;               // +1 Hr grace window after Visit 360 Out Time
+const LOW_FIELD_HOURS = 4.0;            // < 4.0 hrs spent in schools on a single day
+const HIGH_DIST_METERS = 1000;          // > 1 KM In/Out GPS mismatch threshold
 
 const pad2 = (n) => String(n).padStart(2, '0');
 
@@ -327,6 +328,11 @@ export const computeVisit360FullAudit = ({
     const below4HrDates = [];
     let below4HrDaysCount = 0;
 
+    let totalSchoolDays360 = 0;
+    let lateFirstInDaysCount = 0;
+    let onTimeFirstInDaysCount = 0;
+    const lateFirstInDates = [];
+
     let totalWithSubmitTime = 0;
     let onSiteCount = 0;
     let graceCount = 0;
@@ -397,6 +403,36 @@ export const computeVisit360FullAudit = ({
         if (isBelow4HrDay) {
             below4HrDaysCount++;
             below4HrDates.push({ date, schoolHours: Number(totalSchoolHours360.toFixed(1)), shiftHours: dayInOut ? Number((parseFloat(dayInOut.duration) || 0).toFixed(1)) : 0 });
+        }
+
+        // 1st School Check-In Time (> 9:30 AM cutoff across days with Visit 360 school punches)
+        let firstSchoolInMin = null;
+        let firstSchoolRec = null;
+        schools360.forEach((sRec) => {
+            const mins = parseClockMinutes(sRec.in_time);
+            if (mins !== null && (firstSchoolInMin === null || mins < firstSchoolInMin)) {
+                firstSchoolInMin = mins;
+                firstSchoolRec = sRec;
+            }
+        });
+        const firstSchoolInLabel = firstSchoolInMin !== null ? formatMinutesAMPM(firstSchoolInMin) : null;
+        const isLateFirstIn = firstSchoolInMin !== null && firstSchoolInMin > FIRST_SCHOOL_CUTOFF_MIN;
+        if (firstSchoolInMin !== null) {
+            totalSchoolDays360++;
+            if (isLateFirstIn) {
+                lateFirstInDaysCount++;
+                const firstSchoolName = firstSchoolRec?.place_name || schoolsMap[String(firstSchoolRec?.udise_code || '').trim()]?.school_name || 'Unknown School';
+                lateFirstInDates.push({ date, timeLabel: firstSchoolInLabel, schoolName: firstSchoolName });
+                exceptionRows.push({
+                    date,
+                    schoolName: firstSchoolName,
+                    udise: String(firstSchoolRec?.udise_code || '').trim(),
+                    category: 'Late 1st School Check-In (> 9:30 AM)',
+                    detail: `1st School In: ${firstSchoolInLabel} (+${formatDeltaDuration(firstSchoolInMin - FIRST_SCHOOL_CUTOFF_MIN)} after 9:30 AM)`,
+                });
+            } else {
+                onTimeFirstInDaysCount++;
+            }
         }
 
         const matchedRows = [];
@@ -539,6 +575,9 @@ export const computeVisit360FullAudit = ({
             dayInOut,
             totalSchoolHours360,
             isBelow4HrDay,
+            firstSchoolInMin,
+            firstSchoolInLabel,
+            isLateFirstIn,
             matchedRows,
             portalOnlyRows,
             trackingOnlyRows,
@@ -551,6 +590,7 @@ export const computeVisit360FullAudit = ({
                 hasOver1Km: dayOver1Km,
                 hasAutoOut: dayAutoOut,
                 isBelow4HrDay,
+                isLateFirstIn,
                 hasJhpmsEduGap,
             },
         };
@@ -561,6 +601,7 @@ export const computeVisit360FullAudit = ({
     const discrepancyCount = totalPortalOnlyVisits + total360OnlyVisits;
     const compliantCount = onSiteCount + graceCount;
     const compliantRatePct = totalWithSubmitTime > 0 ? Math.round((compliantCount / totalWithSubmitTime) * 100) : null;
+    const firstInOnTimePct = totalSchoolDays360 > 0 ? Math.round((onTimeFirstInDaysCount / totalSchoolDays360) * 100) : null;
 
     return {
         summary: {
@@ -579,6 +620,11 @@ export const computeVisit360FullAudit = ({
             over1KmDaysCount: over1KmDays.size,
             below4HrDaysCount,
             below4HrDates,
+            totalSchoolDays360,
+            lateFirstInDaysCount,
+            onTimeFirstInDaysCount,
+            firstInOnTimePct,
+            lateFirstInDates,
             submitAudit: {
                 totalWithSubmitTime,
                 onSiteCount,
