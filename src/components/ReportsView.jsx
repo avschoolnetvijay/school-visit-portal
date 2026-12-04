@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Icons } from './Icons';
-import { exportToExcel, exportMultiSheetToExcel, parseDateRobust } from '../utils';
+import { exportToExcel, exportMultiSheetToExcel, parseDateRobust, formatDate } from '../utils';
 import { exportCcActivityReportExcel } from '../ccActivityReportExcel';
 import { buildVisit360SummaryReport } from '../visit360SummaryReport';
 import { exportVisit360AuditSummaryExcel } from '../visit360AuditExcel';
