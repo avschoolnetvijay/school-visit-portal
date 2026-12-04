@@ -2628,6 +2628,7 @@ const App = () => {
                 edustatMaster={edustatMaster}
                 manpower={manpower}
                 visits={combinedVisits}
+                visit360={visit360}
                 startDate={startDate}
                 endDate={endDate}
                 workingDays={workingDays}

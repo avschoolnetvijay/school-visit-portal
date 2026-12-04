@@ -1,4 +1,108 @@
+import { OpenLocationCode } from 'open-location-code';
 import { parseDateRobust } from './utils.js';
+
+const OLC_REGEX = /([2-9C-VX-Zc-vx-z]{2,8}\+[2-9C-VX-Zc-vx-z]{2,})/i;
+const sharedOlcInstance = new OpenLocationCode();
+
+/**
+ * Build a UDISE -> first observed Google Plus Code map from Visit 360 logs
+ * for fallback distance checks when one side lacks a Plus Code.
+ */
+export const buildUdiseToPlusCodeMap = (visit360 = []) => {
+    const map = {};
+    (visit360 || []).forEach((row) => {
+        const u = String(row.udise_code || '').trim();
+        if (!u || map[u]) return;
+        const inMatch = String(row.in_address || '').match(OLC_REGEX);
+        const outMatch = String(row.out_address || '').match(OLC_REGEX);
+        if (inMatch) map[u] = inMatch[1];
+        else if (outMatch) map[u] = outMatch[1];
+    });
+    return map;
+};
+
+/**
+ * Compute geodesic distance (meters) between In and Out addresses using Google Plus Codes.
+ */
+export const calculateAddressDistanceMeters = (
+    inAddress,
+    outAddress,
+    udiseCode = null,
+    udiseToPlusCodeMap = null,
+    schoolObj = null
+) => {
+    if (!inAddress && !outAddress) return null;
+
+    const matchIn = inAddress ? String(inAddress).match(OLC_REGEX) : null;
+    const matchOut = outAddress ? String(outAddress).match(OLC_REGEX) : null;
+
+    let codeIn = matchIn ? matchIn[1].toUpperCase() : null;
+    let codeOut = matchOut ? matchOut[1].toUpperCase() : null;
+    let isApprox = false;
+    let fallbackInfo = '';
+
+    let schoolPlusCode = null;
+    const cleanUdise = udiseCode ? String(udiseCode).trim() : '';
+    if (cleanUdise) {
+        if (udiseToPlusCodeMap && udiseToPlusCodeMap[cleanUdise]) {
+            schoolPlusCode = String(udiseToPlusCodeMap[cleanUdise]).toUpperCase();
+        } else if (schoolObj && (schoolObj.plus_code || schoolObj.pluscode)) {
+            schoolPlusCode = String(schoolObj.plus_code || schoolObj.pluscode).trim().toUpperCase();
+        }
+    }
+
+    if (!codeIn && codeOut) {
+        codeIn = schoolPlusCode || codeOut;
+        isApprox = true;
+        fallbackInfo = schoolPlusCode
+            ? 'Entry GPS missing; resolved to school location fallback.'
+            : 'Entry GPS missing; assumed same as exit location.';
+    } else if (codeIn && !codeOut) {
+        codeOut = schoolPlusCode || codeIn;
+        isApprox = true;
+        fallbackInfo = schoolPlusCode
+            ? 'Exit GPS missing; resolved to school location fallback.'
+            : 'Exit GPS missing; assumed same as entry location.';
+    } else if (!codeIn && !codeOut) {
+        if (!schoolPlusCode) return null;
+        codeIn = schoolPlusCode;
+        codeOut = schoolPlusCode;
+        isApprox = true;
+        fallbackInfo = 'Both GPS logs missing Plus Code; resolved to school location fallback.';
+    }
+
+    try {
+        const refLat = 24.25;
+        const refLng = 86.80;
+        const fullIn = codeIn.indexOf('+') < 8 ? sharedOlcInstance.recoverNearest(codeIn, refLat, refLng) : codeIn;
+        const fullOut = codeOut.indexOf('+') < 8 ? sharedOlcInstance.recoverNearest(codeOut, refLat, refLng) : codeOut;
+
+        const decIn = sharedOlcInstance.decode(fullIn);
+        const decOut = sharedOlcInstance.decode(fullOut);
+
+        const lat1 = decIn.latitudeCenter;
+        const lon1 = decIn.longitudeCenter;
+        const lat2 = decOut.latitudeCenter;
+        const lon2 = decOut.longitudeCenter;
+
+        const R = 6371000;
+        const dLat = (lat2 - lat1) * Math.PI / 180;
+        const dLon = (lon2 - lon1) * Math.PI / 180;
+        const a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+            Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
+            Math.sin(dLon / 2) * Math.sin(dLon / 2);
+        const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+        const distance = R * c;
+
+        const tooltip = isApprox
+            ? `${fallbackInfo} (Calculated Dist: ${(distance / 1000).toFixed(2)} km)`
+            : `In/Out GPS distance calculated exactly from Plus Codes: ${(distance / 1000).toFixed(2)} km`;
+
+        return { distance, isApprox, tooltip };
+    } catch {
+        return null;
+    }
+};
 
 const SCHOOL_CLOSE_MIN = 16 * 60;       // 4:00 PM cutoff (after school 3:00 PM dismissal)
 const FIRST_SCHOOL_CUTOFF_MIN = 9 * 60 + 30; // 9:30 AM cutoff for 1st school check-in
@@ -707,6 +811,7 @@ export const computeVisit360FullAudit = ({
             totalShiftHours: totalShiftHours.toFixed(1),
             avgShift,
             avgSchoolTime,
+            schoolVisitsCount360,
             totalMatchedVisits,
             totalPortalOnlyVisits,
             portalOnlyDaysCount,
