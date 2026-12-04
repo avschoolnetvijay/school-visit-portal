@@ -3066,8 +3066,9 @@ export default function CcDefAnalysis({ schools = [], visits = [], jhpmsLab = []
                                                     {myVisitDays} <span className="text-sm font-bold text-slate-500">/ {benchMax} Days</span>
                                                     {benchGap > 0 && <span className="text-xs font-extrabold text-rose-600 ml-1.5">(-{benchGap}d)</span>}
                                                 </div>
-                                                <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5 truncate" title={`Benchmark CC: ${peerBenchmark.maxPeerCCName} (${benchMax} days)`}>
-                                                    Max: <strong>{peerBenchmark.maxPeerCCName}</strong> ({benchMax}d{peerBenchmark.tiedCount > 0 ? ` +${peerBenchmark.tiedCount}` : ''}) · Shift-only: <strong>{trackingStats.dayShiftOnlyDays360 || 0}d</strong>
+                                                <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5 leading-snug" title={`Benchmark CC: ${peerBenchmark.maxPeerCCName} (${benchMax} days)`}>
+                                                    <span className="block truncate">Max: <strong>{peerBenchmark.maxPeerCCName}</strong> ({benchMax}d{peerBenchmark.tiedCount > 0 ? ` +${peerBenchmark.tiedCount}` : ''})</span>
+                                                    <span><strong>{trackingStats.schoolVisitDays360 || 0} Sch</strong> + <strong>{trackingStats.otherOnlyVisitDays360 || 0} Other-only</strong> · Shift-only: <strong>{trackingStats.dayShiftOnlyDays360 || 0}d</strong></span>
                                                 </div>
                                             </div>
                                         );
@@ -3146,9 +3147,12 @@ export default function CcDefAnalysis({ schools = [], visits = [], jhpmsLab = []
                                             )}
                                         </div>
                                         <div className={`text-xl font-black mt-1 ${(trackingStats.lateFirstInDaysCount || 0) > 0 ? 'text-orange-700 dark:text-orange-300' : 'text-emerald-600'}`}>
-                                            {trackingStats.lateFirstInDaysCount || 0} <span className="text-sm font-bold text-slate-500">/ {trackingStats.totalSchoolDays360 || 0} Days</span>
+                                            {trackingStats.lateFirstInDaysCount || 0} <span className="text-sm font-bold text-slate-500">/ {trackingStats.totalSchoolDays360 || 0} Sch Days</span>
                                         </div>
-                                        <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
+                                        <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5 leading-snug">
+                                            {(trackingStats.otherOnlyVisitDays360 || 0) > 0 && (
+                                                <span className="block text-[10px] text-slate-500">+{trackingStats.otherOnlyVisitDays360} Other-only day(s) (no school visit)</span>
+                                            )}
                                             {trackingStats.lateFirstInDates?.length > 0
                                                 ? `e.g. ${trackingStats.lateFirstInDates.slice(0, 2).map(d => `${formatDate(d.date)} (${d.timeLabel})`).join(', ')}`
                                                 : `On-Time ≤9:30 AM: ${trackingStats.onTimeFirstInDaysCount || 0} days`}

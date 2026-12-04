@@ -339,6 +339,8 @@ export const computeVisit360FullAudit = ({
 
     let totalTracked360Days = 0;
     let ccVisitDays360 = 0;
+    let schoolVisitDays360 = 0;
+    let otherOnlyVisitDays360 = 0;
     let dayShiftOnlyDays360 = 0;
     let noVisitAfter1PmDaysCount = 0;
     const noVisitAfter1PmDates = [];
@@ -480,8 +482,13 @@ export const computeVisit360FullAudit = ({
         );
         if (has360Activity) {
             totalTracked360Days++;
-            if (nonDayRecs360.length > 0) ccVisitDays360++;
-            else dayShiftOnlyDays360++;
+            if (nonDayRecs360.length > 0) {
+                ccVisitDays360++;
+                if (schools360.length > 0) schoolVisitDays360++;
+                else otherOnlyVisitDays360++;
+            } else {
+                dayShiftOnlyDays360++;
+            }
         }
         if (isNoVisitAfter1Pm) {
             noVisitAfter1PmDaysCount++;
@@ -707,6 +714,8 @@ export const computeVisit360FullAudit = ({
             total360OnlyVisits,
             discrepancyCount,
             ccVisitDays360,
+            schoolVisitDays360,
+            otherOnlyVisitDays360,
             dayShiftOnlyDays360,
             autoOutVisitsCount,
             autoOutSchoolsCount: autoOutSchools.size,
