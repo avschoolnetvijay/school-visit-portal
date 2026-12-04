@@ -338,8 +338,13 @@ export const computeVisit360FullAudit = ({
     const lateFirstInDates = [];
 
     let totalTracked360Days = 0;
+    let ccVisitDays360 = 0;
+    let dayShiftOnlyDays360 = 0;
     let noVisitAfter1PmDaysCount = 0;
     const noVisitAfter1PmDates = [];
+
+    let portalOnlyDaysCount = 0;
+    let portalVisitZero360DaysCount = 0;
 
     let totalWithSubmitTime = 0;
     let onSiteCount = 0;
@@ -473,7 +478,11 @@ export const computeVisit360FullAudit = ({
         const isNoVisitAfter1Pm = has360Activity && (
             nonDayRecs360.length === 0 || (lastLocationMin !== null && lastLocationMin <= AFTERNOON_CUTOFF_MIN)
         );
-        if (has360Activity) totalTracked360Days++;
+        if (has360Activity) {
+            totalTracked360Days++;
+            if (nonDayRecs360.length > 0) ccVisitDays360++;
+            else dayShiftOnlyDays360++;
+        }
         if (isNoVisitAfter1Pm) {
             noVisitAfter1PmDaysCount++;
             const lastSchoolName = lastLocationRec?.place_name || schoolsMap[String(lastLocationRec?.udise_code || '').trim()]?.school_name || 'No School Visit';
@@ -637,7 +646,10 @@ export const computeVisit360FullAudit = ({
         });
 
         const hasMismatch = portalOnlyRows.length > 0 || trackingOnlyRows.length > 0;
+        const hasJhpmsVisitNo360 = portalOnlyRows.length > 0;
         const hasJhpmsEduGap = jhpmsOnlyNoEdustatList.length > 0;
+        if (hasJhpmsVisitNo360) portalOnlyDaysCount++;
+        if (recsPortalRaw.length > 0 && nonDayRecs360.length === 0) portalVisitZero360DaysCount++;
 
         return {
             date,
@@ -661,6 +673,7 @@ export const computeVisit360FullAudit = ({
             jhpmsOnlyNoEdustatList,
             flags: {
                 hasMismatch,
+                hasJhpmsVisitNo360,
                 hasLateSubmit: dayLateSubmit,
                 hasOver1Km: dayOver1Km,
                 hasAutoOut: dayAutoOut,
@@ -689,8 +702,12 @@ export const computeVisit360FullAudit = ({
             avgSchoolTime,
             totalMatchedVisits,
             totalPortalOnlyVisits,
+            portalOnlyDaysCount,
+            portalVisitZero360DaysCount,
             total360OnlyVisits,
             discrepancyCount,
+            ccVisitDays360,
+            dayShiftOnlyDays360,
             autoOutVisitsCount,
             autoOutSchoolsCount: autoOutSchools.size,
             autoOutDaysCount: autoOutDays.size,
@@ -724,5 +741,70 @@ export const computeVisit360FullAudit = ({
         },
         dayAudits,
         exceptionRows,
+    };
+};
+
+/**
+ * Compute peer benchmark: maximum unique non-Day Visit 360 days achieved by any CC/DEF
+ * in the exact same [startDate..endDate] period, returning the benchmark count and CC name.
+ */
+export const computeVisit360PeerBenchmark = ({
+    visit360 = [],
+    startDate = '',
+    endDate = '',
+    selectedCC = '',
+    ccNameMapping = {},
+}) => {
+    const byCC = {}; // cleanKey -> { displayName, dates: Set }
+    const norm = (n) => String(n || '').trim().toLowerCase();
+    const selKey = norm(ccNameMapping[selectedCC] || selectedCC);
+
+    (visit360 || []).forEach((row) => {
+        const dStr = row.visit_date ? String(row.visit_date).split('T')[0] : '';
+        if (!dStr) return;
+        if (startDate && dStr < startDate) return;
+        if (endDate && dStr > endDate) return;
+
+        // Ignore Day In/Out rows — ONLY count actual visits (School / Other / Office)
+        const vType = String(row.visit_type || '').toLowerCase();
+        if (vType.includes('day')) return;
+
+        const rawName = String(row.staff_name || '').trim();
+        if (!rawName) return;
+        const resolved = String(ccNameMapping[rawName] || rawName).trim();
+        const key = resolved.toLowerCase();
+        if (!byCC[key]) byCC[key] = { displayName: resolved, dates: new Set() };
+        byCC[key].dates.add(dStr);
+    });
+
+    const entries = Object.entries(byCC).map(([key, info]) => ({
+        key,
+        name: info.displayName,
+        days: info.dates.size,
+    }));
+
+    let maxPeerDays = 0;
+    entries.forEach((e) => {
+        if (e.days > maxPeerDays) maxPeerDays = e.days;
+    });
+
+    const topWinners = entries
+        .filter((e) => e.days === maxPeerDays && maxPeerDays > 0)
+        .sort((a, b) => a.name.localeCompare(b.name));
+
+    const maxPeerCCName = topWinners.length > 0 ? topWinners[0].name : 'N/A';
+    const tiedCount = Math.max(0, topWinners.length - 1);
+    const selectedRec = entries.find((e) => e.key === selKey);
+    const ccVisitDays = selectedRec ? selectedRec.days : 0;
+    const gapVsMax = Math.max(0, maxPeerDays - ccVisitDays);
+    const achvPct = maxPeerDays > 0 ? Math.round((ccVisitDays / maxPeerDays) * 100) : null;
+
+    return {
+        ccVisitDays,
+        maxPeerDays,
+        maxPeerCCName,
+        tiedCount,
+        gapVsMax,
+        achvPct,
     };
 };

@@ -2,7 +2,7 @@ import React, { useState, useMemo } from 'react';
 import { formatDate, exportToExcel, parseDateRobust } from '../utils';
 import ReactApexChart from 'react-apexcharts';
 import { OpenLocationCode } from 'open-location-code';
-import { computeVisit360FullAudit } from '../visit360AuditUtils';
+import { computeVisit360FullAudit, computeVisit360PeerBenchmark } from '../visit360AuditUtils';
 
 // ─── Inline SVG Icons ──────────────────────────────────────────────────────────
 const UserGroupIcon = ({ className }) => (
@@ -1629,10 +1629,21 @@ export default function CcDefAnalysis({ schools = [], visits = [], jhpmsLab = []
 
     const trackingStats = visit360Audit.summary;
 
+    const peerBenchmark = useMemo(() => {
+        return computeVisit360PeerBenchmark({
+            visit360,
+            startDate,
+            endDate,
+            selectedCC,
+            ccNameMapping,
+        });
+    }, [visit360, startDate, endDate, selectedCC, ccNameMapping]);
+
     const filteredAuditDays = useMemo(() => {
         const list = visit360Audit.dayAudits || [];
         if (auditFilter === 'all') return list;
         if (auditFilter === 'mismatch') return list.filter(d => d.flags.hasMismatch);
+        if (auditFilter === 'jhpms_visit_no_360') return list.filter(d => d.flags.hasJhpmsVisitNo360);
         if (auditFilter === 'late_submit') return list.filter(d => d.flags.hasLateSubmit);
         if (auditFilter === 'over_1km') return list.filter(d => d.flags.hasOver1Km);
         if (auditFilter === 'auto_out') return list.filter(d => d.flags.hasAutoOut);
@@ -2895,6 +2906,7 @@ export default function CcDefAnalysis({ schools = [], visits = [], jhpmsLab = []
                         const sAudit = trackingStats.submitAudit || {};
                         const filterTabs = [
                             { id: 'all', label: 'All Days', count: visit360Audit.dayAudits.length },
+                            { id: 'jhpms_visit_no_360', label: 'JHPMS Visit / 360 Missing', count: visit360Audit.dayAudits.filter(d => d.flags.hasJhpmsVisitNo360).length },
                             { id: 'mismatch', label: 'Sync Mismatches', count: visit360Audit.dayAudits.filter(d => d.flags.hasMismatch).length },
                             { id: 'late_submit', label: 'Late / After-4PM Submit', count: visit360Audit.dayAudits.filter(d => d.flags.hasLateSubmit).length },
                             { id: 'auto_out', label: 'Auto Visit-Out', count: visit360Audit.dayAudits.filter(d => d.flags.hasAutoOut).length },
@@ -3027,13 +3039,52 @@ export default function CcDefAnalysis({ schools = [], visits = [], jhpmsLab = []
                                     </div>
                                 </div>
 
-                                {/* Row 1: Field Operations & Sync Mismatch Split */}
-                                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                                {/* Row 1: Attendance, 360 Visit Days vs Max CC, JHPMS Visit vs 360 & Match Split */}
+                                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                                     <div className="bg-slate-50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/60 p-3.5 rounded-xl">
                                         <div className="text-[10px] uppercase font-bold text-slate-500 tracking-wider">Tracked Shift &amp; Avg</div>
                                         <div className="text-xl font-black text-teal-700 dark:text-teal-400 mt-1">{trackingStats.activeDaysCount} Days <span className="text-sm font-bold text-slate-500">· {trackingStats.totalShiftHours}h</span></div>
                                         <div className="text-[11px] text-slate-500 mt-0.5">Avg Shift: <strong>{trackingStats.avgShift}h/day</strong> · Avg School: <strong>{trackingStats.avgSchoolTime}m</strong></div>
                                     </div>
+
+                                    {(() => {
+                                        const myVisitDays = trackingStats.ccVisitDays360 || 0;
+                                        const benchMax = Math.max(peerBenchmark.maxPeerDays || 0, myVisitDays);
+                                        const benchPct = benchMax > 0 ? Math.round((myVisitDays / benchMax) * 100) : null;
+                                        const benchGap = Math.max(0, benchMax - myVisitDays);
+                                        return (
+                                            <div className="bg-teal-50/45 dark:bg-teal-950/20 border border-teal-200/80 dark:border-teal-800/50 p-3.5 rounded-xl">
+                                                <div className="flex items-center justify-between gap-2">
+                                                    <span className="text-[10px] uppercase font-bold text-teal-800 dark:text-teal-300 tracking-wider">360 Visit Days vs Max CC</span>
+                                                    {benchPct !== null && (
+                                                        <span className={`text-[10px] font-black px-2 py-0.5 rounded-full ${benchPct >= 90 ? 'bg-emerald-100 text-emerald-700' : benchPct >= 70 ? 'bg-amber-100 text-amber-800' : 'bg-rose-100 text-rose-700'}`}>
+                                                            {benchPct}%
+                                                        </span>
+                                                    )}
+                                                </div>
+                                                <div className="text-xl font-black text-teal-700 dark:text-teal-300 mt-1">
+                                                    {myVisitDays} <span className="text-sm font-bold text-slate-500">/ {benchMax} Days</span>
+                                                    {benchGap > 0 && <span className="text-xs font-extrabold text-rose-600 ml-1.5">(-{benchGap}d)</span>}
+                                                </div>
+                                                <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5 truncate" title={`Benchmark CC: ${peerBenchmark.maxPeerCCName} (${benchMax} days)`}>
+                                                    Max: <strong>{peerBenchmark.maxPeerCCName}</strong> ({benchMax}d{peerBenchmark.tiedCount > 0 ? ` +${peerBenchmark.tiedCount}` : ''}) · Shift-only: <strong>{trackingStats.dayShiftOnlyDays360 || 0}d</strong>
+                                                </div>
+                                            </div>
+                                        );
+                                    })()}
+
+                                    <button
+                                        onClick={() => setAuditFilter(auditFilter === 'jhpms_visit_no_360' ? 'all' : 'jhpms_visit_no_360')}
+                                        className={`text-left p-3.5 rounded-xl border transition ${auditFilter === 'jhpms_visit_no_360' ? 'ring-2 ring-rose-500 bg-rose-50 dark:bg-rose-950/30 border-rose-400' : 'bg-rose-50/40 dark:bg-rose-950/15 border-rose-200/80 dark:border-rose-900/40 hover:border-rose-400'}`}
+                                    >
+                                        <div className="text-[10px] uppercase font-bold text-rose-800 dark:text-rose-400 tracking-wider">JHPMS Visit Updated, 360 Missing</div>
+                                        <div className={`text-xl font-black mt-1 ${(trackingStats.totalPortalOnlyVisits || 0) > 0 ? 'text-rose-700 dark:text-rose-300' : 'text-emerald-600'}`}>
+                                            {trackingStats.portalOnlyDaysCount || 0} Days <span className="text-sm font-bold text-slate-600 dark:text-slate-400">({trackingStats.totalPortalOnlyVisits || 0} Visits)</span>
+                                        </div>
+                                        <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
+                                            Full Day 0-Punch in 360: <strong className="text-rose-700">{trackingStats.portalVisitZero360DaysCount || 0} Days</strong>
+                                        </div>
+                                    </button>
 
                                     <button
                                         onClick={() => setAuditFilter(auditFilter === 'mismatch' ? 'all' : 'mismatch')}
@@ -3047,30 +3098,6 @@ export default function CcDefAnalysis({ schools = [], visits = [], jhpmsLab = []
                                         <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
                                             360 Missing: <strong className="text-rose-600">{trackingStats.totalPortalOnlyVisits}</strong> · Report Pending: <strong className="text-amber-600">{trackingStats.total360OnlyVisits}</strong>
                                         </div>
-                                    </button>
-
-                                    <button
-                                        onClick={() => setAuditFilter(auditFilter === 'auto_out' ? 'all' : 'auto_out')}
-                                        className={`text-left p-3.5 rounded-xl border transition ${auditFilter === 'auto_out' ? 'ring-2 ring-orange-500 bg-orange-50/70 dark:bg-orange-950/30 border-orange-300' : 'bg-slate-50 dark:bg-slate-800/50 border-slate-200/80 dark:border-slate-700/60 hover:border-orange-300'}`}
-                                    >
-                                        <div className="text-[10px] uppercase font-bold text-slate-500 tracking-wider">Auto Visit-Out (In Only, No Out)</div>
-                                        <div className={`text-xl font-black mt-1 ${trackingStats.autoOutVisitsCount > 0 ? 'text-orange-600 dark:text-orange-400' : 'text-emerald-600'}`}>
-                                            {trackingStats.autoOutVisitsCount} Visits
-                                        </div>
-                                        <div className="text-[11px] text-slate-500 mt-0.5">
-                                            Across <strong>{trackingStats.autoOutSchoolsCount} Schools</strong> · <strong>{trackingStats.autoOutDaysCount} Days</strong>
-                                        </div>
-                                    </button>
-
-                                    <button
-                                        onClick={() => setAuditFilter(auditFilter === 'over_1km' ? 'all' : 'over_1km')}
-                                        className={`text-left p-3.5 rounded-xl border transition ${auditFilter === 'over_1km' ? 'ring-2 ring-rose-500 bg-rose-50/70 dark:bg-rose-950/30 border-rose-300' : 'bg-slate-50 dark:bg-slate-800/50 border-slate-200/80 dark:border-slate-700/60 hover:border-rose-300'}`}
-                                    >
-                                        <div className="text-[10px] uppercase font-bold text-slate-500 tracking-wider">In/Out GPS Dist &gt; 1 KM</div>
-                                        <div className={`text-xl font-black mt-1 ${trackingStats.over1KmVisitsCount > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600'}`}>
-                                            {trackingStats.over1KmDaysCount} Days <span className="text-sm font-bold text-slate-500">({trackingStats.over1KmVisitsCount} Visits)</span>
-                                        </div>
-                                        <div className="text-[11px] text-slate-500 mt-0.5">Entry vs Exit GPS gap &gt; 1,000m</div>
                                     </button>
                                 </div>
 
@@ -3144,8 +3171,32 @@ export default function CcDefAnalysis({ schools = [], visits = [], jhpmsLab = []
                                     </button>
                                 </div>
 
-                                {/* Row 3: Submit Compliance & JHPMS vs EduStat Insights */}
-                                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                {/* Row 3: GPS Anomalies, Submit Compliance & JHPMS Class vs EduStat */}
+                                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+                                    <button
+                                        onClick={() => setAuditFilter(auditFilter === 'auto_out' ? 'all' : 'auto_out')}
+                                        className={`text-left p-3.5 rounded-xl border transition ${auditFilter === 'auto_out' ? 'ring-2 ring-orange-500 bg-orange-50/70 dark:bg-orange-950/30 border-orange-300' : 'bg-slate-50 dark:bg-slate-800/50 border-slate-200/80 dark:border-slate-700/60 hover:border-orange-300'}`}
+                                    >
+                                        <div className="text-[10px] uppercase font-bold text-slate-500 tracking-wider">Auto Visit-Out (In Only, No Out)</div>
+                                        <div className={`text-xl font-black mt-1 ${trackingStats.autoOutVisitsCount > 0 ? 'text-orange-600 dark:text-orange-400' : 'text-emerald-600'}`}>
+                                            {trackingStats.autoOutVisitsCount} Visits
+                                        </div>
+                                        <div className="text-[11px] text-slate-500 mt-0.5">
+                                            Across <strong>{trackingStats.autoOutSchoolsCount} Schools</strong> · <strong>{trackingStats.autoOutDaysCount} Days</strong>
+                                        </div>
+                                    </button>
+
+                                    <button
+                                        onClick={() => setAuditFilter(auditFilter === 'over_1km' ? 'all' : 'over_1km')}
+                                        className={`text-left p-3.5 rounded-xl border transition ${auditFilter === 'over_1km' ? 'ring-2 ring-rose-500 bg-rose-50/70 dark:bg-rose-950/30 border-rose-300' : 'bg-slate-50 dark:bg-slate-800/50 border-slate-200/80 dark:border-slate-700/60 hover:border-rose-300'}`}
+                                    >
+                                        <div className="text-[10px] uppercase font-bold text-slate-500 tracking-wider">In/Out GPS Dist &gt; 1 KM</div>
+                                        <div className={`text-xl font-black mt-1 ${trackingStats.over1KmVisitsCount > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600'}`}>
+                                            {trackingStats.over1KmDaysCount} Days <span className="text-sm font-bold text-slate-500">({trackingStats.over1KmVisitsCount} Visits)</span>
+                                        </div>
+                                        <div className="text-[11px] text-slate-500 mt-0.5">Entry vs Exit GPS gap &gt; 1,000m</div>
+                                    </button>
+
                                     <button
                                         onClick={() => setAuditFilter(auditFilter === 'late_submit' ? 'all' : 'late_submit')}
                                         className={`text-left p-3.5 rounded-xl border transition ${auditFilter === 'late_submit' ? 'ring-2 ring-rose-500 bg-rose-50 dark:bg-rose-950/30 border-rose-400' : 'bg-rose-50/40 dark:bg-rose-950/15 border-rose-200/80 dark:border-rose-900/40 hover:border-rose-400'}`}
@@ -3170,7 +3221,7 @@ export default function CcDefAnalysis({ schools = [], visits = [], jhpmsLab = []
                                         onClick={() => setAuditFilter(auditFilter === 'jhpms_no_edu' ? 'all' : 'jhpms_no_edu')}
                                         className={`text-left p-3.5 rounded-xl border transition ${auditFilter === 'jhpms_no_edu' ? 'ring-2 ring-indigo-500 bg-indigo-50 dark:bg-indigo-950/30 border-indigo-400' : 'bg-indigo-50/40 dark:bg-indigo-950/15 border-indigo-200/80 dark:border-indigo-900/40 hover:border-indigo-400'}`}
                                     >
-                                        <div className="text-[10px] uppercase font-bold text-indigo-800 dark:text-indigo-400 tracking-wider">JHPMS Updated, EduStat Not Updated</div>
+                                        <div className="text-[10px] uppercase font-bold text-indigo-800 dark:text-indigo-400 tracking-wider">JHPMS Class Updated, EduStat Missing</div>
                                         <div className="text-xl font-black text-indigo-700 dark:text-indigo-300 mt-1">
                                             {trackingStats.jhpmsNoEdustatDaysCount} Days <span className="text-sm font-bold text-slate-500">({trackingStats.jhpmsNoEdustatSchoolDaysCount} School-Days)</span>
                                         </div>
